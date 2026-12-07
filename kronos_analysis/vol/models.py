@@ -16,6 +16,9 @@ Models (all fixed before the study ran):
 - ``shar``: HAR with the daily RV split into down and up semivariance (Patton and
   Sheppard), which lets a down day raise the forecast more than an up day.
 - ``combo``: plain mean of ``har``, ``shar`` and ``garch``.
+- ``har_gk``: ``har`` plus the day's Garman-Klass range variance from the 1h bars.
+- ``har_full``: ``har_gk`` plus down semivariance and the size of a down day
+  (the leverage effect). Added in the second round, with the extended history.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ EWMA_LAMBDA = 0.94
 GARCH_REFIT = 30
 MIN_TRAIN = 120
 
-MODEL_NAMES = ("naive", "roll30", "ewma", "garch", "har", "shar", "combo")
+MODEL_NAMES = ("naive", "roll30", "ewma", "garch", "har", "shar", "combo", "har_gk", "har_full")
 
 
 def target_variance(rv: np.ndarray, h: int) -> np.ndarray:
@@ -153,7 +156,7 @@ def garch(daily: pd.DataFrame, h: int, start: int = MIN_TRAIN) -> np.ndarray:
 # ---------------------------------------------------------------- HAR family
 
 
-def har_features(daily: pd.DataFrame, semi: bool) -> np.ndarray:
+def har_features(daily: pd.DataFrame, semi: bool = False, variant: str = "plain") -> np.ndarray:
     rv = daily["rv"].to_numpy(dtype=float)
     week = _trailing_mean(rv, WEEK)
     month = _trailing_mean(rv, MONTH)
@@ -161,12 +164,21 @@ def har_features(daily: pd.DataFrame, semi: bool) -> np.ndarray:
         cols = [daily["rs_neg"].to_numpy(dtype=float), daily["rs_pos"].to_numpy(dtype=float), week, month]
     else:
         cols = [rv, week, month]
+    if variant in ("gk", "full"):
+        cols.append(daily["gk"].to_numpy(dtype=float))
+    if variant == "full":
+        cols.append(daily["rs_neg"].to_numpy(dtype=float))
     logs = [np.log(np.maximum(col, FLOOR)) for col in cols]
-    return np.column_stack([np.ones(len(rv))] + logs)
+    extra = []
+    if variant == "full":
+        ret = daily["ret"].to_numpy(dtype=float)
+        # A NaN return (gap day) makes the row unusable, as it should.
+        extra.append(np.where(ret < 0, -ret, np.where(np.isnan(ret), np.nan, 0.0)))
+    return np.column_stack([np.ones(len(rv))] + logs + extra)
 
 
-def _har(daily: pd.DataFrame, h: int, semi: bool, start: int = MIN_TRAIN) -> np.ndarray:
-    x = har_features(daily, semi)
+def _har(daily: pd.DataFrame, h: int, semi: bool, start: int = MIN_TRAIN, variant: str = "plain") -> np.ndarray:
+    x = har_features(daily, semi, variant)
     y_level = target_variance(daily["rv"].to_numpy(dtype=float), h)
     y = np.log(np.maximum(y_level, FLOOR))
     y[np.isnan(y_level)] = np.nan
@@ -196,6 +208,14 @@ def shar(daily: pd.DataFrame, h: int) -> np.ndarray:
     return _har(daily, h, semi=True)
 
 
+def har_gk(daily: pd.DataFrame, h: int) -> np.ndarray:
+    return _har(daily, h, semi=False, variant="gk")
+
+
+def har_full(daily: pd.DataFrame, h: int) -> np.ndarray:
+    return _har(daily, h, semi=False, variant="full")
+
+
 def all_forecasts(daily: pd.DataFrame, h: int) -> dict[str, np.ndarray]:
     out = {
         "naive": naive(daily, h),
@@ -206,4 +226,6 @@ def all_forecasts(daily: pd.DataFrame, h: int) -> dict[str, np.ndarray]:
         "shar": shar(daily, h),
     }
     out["combo"] = np.mean(np.vstack([out["har"], out["shar"], out["garch"]]), axis=0)
+    out["har_gk"] = har_gk(daily, h)
+    out["har_full"] = har_full(daily, h)
     return out

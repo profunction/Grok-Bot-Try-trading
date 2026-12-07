@@ -7,7 +7,7 @@ import pytest
 from kronos_analysis.vol import models
 from kronos_analysis.vol.realized import daily_realized
 from kronos_analysis.vol.risk import risk_readout
-from kronos_analysis.vol.study import diebold_mariano, qlike, run_sizing, target_weights
+from kronos_analysis.vol.study import diebold_mariano, qlike, run_sizing, target_weights, trend_score
 
 
 def _hourly(days: int, seed: int = 0, start: str = "2024-01-01") -> pd.DataFrame:
@@ -18,7 +18,17 @@ def _hourly(days: int, seed: int = 0, start: str = "2024-01-01") -> pd.DataFrame
     returns = rng.standard_normal(n) * sigma
     close = 100 * np.exp(np.cumsum(returns))
     stamps = pd.date_range(start, periods=n, freq="h", tz="UTC")
-    return pd.DataFrame({"timestamps": stamps, "close": close})
+    opens = np.concatenate([[100.0], close[:-1]])
+    wiggle = np.abs(rng.standard_normal(n)) * sigma * close
+    return pd.DataFrame(
+        {
+            "timestamps": stamps,
+            "open": opens,
+            "high": np.maximum(opens, close) + wiggle,
+            "low": np.minimum(opens, close) - wiggle,
+            "close": close,
+        }
+    )
 
 
 def test_daily_realized_sums_squared_hourly_returns():
@@ -50,7 +60,7 @@ def test_target_variance_is_the_next_h_days():
     assert np.isnan(y[-3:]).all()
 
 
-@pytest.mark.parametrize("name", ["har", "shar", "garch", "ewma", "roll30"])
+@pytest.mark.parametrize("name", ["har", "shar", "har_gk", "har_full", "garch", "ewma", "roll30"])
 @pytest.mark.parametrize("h", [1, 7])
 def test_forecasts_do_not_read_the_future(name, h):
     daily = daily_realized(_hourly(260, seed=3))
@@ -131,3 +141,26 @@ def test_risk_readout_ignores_the_unfinished_day_and_sizes_by_risk():
     assert size["loss_at_stop"] <= 100.0 + 1e-6
     assert size["notional"] <= 10_000 * out["vol_target_weight"] + 1e-6
     assert out["stop"]["long_stop"] < out["last_close"] < out["stop"]["short_stop"]
+    assert 0.0 <= out["trend"]["score"] <= 1.0
+    assert out["trend_vol_weight"] == pytest.approx(out["trend"]["score"] * out["vol_target_weight"])
+
+
+def test_garman_klass_column_is_built_from_the_range():
+    frame = _hourly(3)
+    daily = daily_realized(frame)
+    day = frame.iloc[24:48]
+    hl = np.log(day["high"] / day["low"])
+    co = np.log(day["close"] / day["open"])
+    expected = float(np.clip(0.5 * hl**2 - (2 * np.log(2) - 1) * co**2, 0, None).sum())
+    assert daily.loc["2024-01-02", "gk"] == pytest.approx(expected)
+
+
+def test_trend_score_votes_and_does_not_read_the_future():
+    close = np.concatenate([np.linspace(100, 200, 150), np.linspace(200, 120, 50)])
+    score = trend_score(close, lookbacks=(5, 20))
+    assert np.isnan(score[19])
+    assert score[149] == 1.0
+    assert score[199] == 0.0
+    changed = close.copy()
+    changed[150:] = 1.0
+    np.testing.assert_allclose(trend_score(changed, lookbacks=(5, 20))[:150], score[:150], equal_nan=True)

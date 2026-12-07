@@ -18,6 +18,17 @@ Protocol, fixed before the run:
   test weight (same average exposure, fairer for drawdown).
 - Sharpe difference: stationary block bootstrap, mean block 20 days, 5000 draws.
 - Multiple tests: 3 assets x Sharpe difference, Bonferroni 0.05 / 3.
+
+Round two, added after round one had been read:
+
+- History extended to everything Binance serves (BTC and ETH from 2017-08, SOL
+  from 2020-08). The burn-in / validation / test rule is unchanged, so the test
+  block now starts in 2019 (2021 for SOL) and covers a bull market too.
+- Two more HAR variants (``har_gk``, ``har_full``). Still chosen on validation.
+- A long-only trend filter: the share of 20 / 60 / 120-day past returns that are
+  positive. Lookbacks are textbook values, not tuned. It is tested alone and
+  multiplied into the vol-target weight. Sharpe tests against buy and hold:
+  3 assets x 3 strategies, Bonferroni 0.05 / 9.
 """
 
 from __future__ import annotations
@@ -44,7 +55,8 @@ DRAWS = 5000
 Z80 = stats.norm.ppf(0.9)
 Z95 = stats.norm.ppf(0.975)
 DEFAULT_SYMBOLS = ("BTC/USDT", "ETH/USDT", "SOL/USDT")
-HOURS = 35000
+HOURS = 90000  # more than Binance has for these pairs, so this is "all of it"
+TREND_LOOKBACKS = (20, 60, 120)
 CACHE = Path(".cache/vol")
 
 
@@ -187,18 +199,35 @@ def drawdown_curve(simple_returns: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------- data
 
 
-def load_hourly(symbol: str, refresh: bool = False, hours: int = HOURS) -> tuple[pd.DataFrame, str]:
-    from kronos_analysis.data import fetch_ohlcv
+def fetch_full_history(symbol: str, hours: int = HOURS) -> tuple[pd.DataFrame, str]:
+    """Every closed 1h Binance spot bar up to ``hours``, from the first host that answers."""
+    from kronos_analysis.data import BINANCE_HOSTS, _binance_rows, parse_binance_klines
+    from kronos_analysis.timeframes import split_crypto_symbol
 
+    base, quote = split_crypto_symbol(symbol)
+    errors = []
+    for host in BINANCE_HOSTS:
+        try:
+            rows = _binance_rows(host, f"{base}{quote}", "1h", hours)
+            frame = parse_binance_klines(rows, "1h")
+            if len(frame) < 24 * (BURN_IN + VALIDATION + 180):
+                raise RuntimeError(f"only {len(frame)} bars")
+            return frame, f"binance:{host.split('//', 1)[1]}"
+        except Exception as exc:  # try the next mirror
+            errors.append(f"{host}: {exc}")
+    raise RuntimeError("; ".join(errors))
+
+
+def load_hourly(symbol: str, refresh: bool = False, hours: int = HOURS) -> tuple[pd.DataFrame, str]:
     CACHE.mkdir(parents=True, exist_ok=True)
-    path = CACHE / f"{symbol.replace('/', '_')}_1h.csv.gz"
+    path = CACHE / f"{symbol.replace('/', '_')}_1h_full.csv.gz"
     if path.exists() and not refresh:
         frame = pd.read_csv(path)
         frame["timestamps"] = pd.to_datetime(frame["timestamps"], utc=True)
         return frame, f"cache:{path}"
-    result = fetch_ohlcv(symbol, "1h", hours)
-    result.frame.to_csv(path, index=False)
-    return result.frame, result.source
+    frame, source = fetch_full_history(symbol, hours)
+    frame.to_csv(path, index=False)
+    return frame, source
 
 
 # ---------------------------------------------------------------- study
@@ -303,6 +332,35 @@ def study_symbol(symbol: str, refresh: bool = False) -> tuple[dict, dict]:
     avg_w = sizing[chosen]["avg_weight"]
     const = run_sizing(test_returns, np.full(len(test_days), avg_w), band=0.0)
 
+    # Round two: a fixed long-only trend filter, alone and on top of the vol target.
+    trend = trend_score(daily["close"].to_numpy(dtype=float))
+    vt_weights = target_weights(f1[chosen][test_days - 1], target_ann)
+    trend_w = trend[test_days - 1]
+    strategies = {
+        "buy_hold": hold,
+        "vol_target": sizing[chosen]["_sim"],
+        "trend": run_sizing(test_returns, trend_w),
+        "trend_vol_target": run_sizing(test_returns, trend_w * vt_weights),
+    }
+    test_index = daily.index[test_days]
+    periods = _periods(test_index)
+    strategy_report = {}
+    for name, sim in strategies.items():
+        strategy_report[name] = {
+            "performance": performance(sim["returns"]),
+            "avg_weight": float(np.mean(sim["weights"])),
+            "time_in_market": float(np.mean(sim["weights"] > 0.05)),
+            "turnover_per_year": float(sim["turnover"].sum() / len(test_days) * 365),
+            "periods": {
+                label: performance(sim["returns"][mask]) for label, mask in periods.items() if mask.sum() > 30
+            },
+        }
+        if name != "buy_hold":
+            strategy_report[name]["sharpe_vs_buy_hold"] = sharpe_difference(sim["returns"], hold["returns"])
+    strategy_report["trend_vol_target"]["sharpe_vs_trend"] = sharpe_difference(
+        strategies["trend_vol_target"]["returns"], strategies["trend"]["returns"]
+    )
+
     chosen_returns = sizing[chosen]["_sim"]["returns"]
     test_rv = rv[test_days]
     strat_daily_vol = sizing[chosen]["_sim"]["weights"] * np.sqrt(np.nan_to_num(test_rv))
@@ -325,6 +383,7 @@ def study_symbol(symbol: str, refresh: bool = False) -> tuple[dict, dict]:
         "buy_hold": performance(hold["returns"]),
         "constant_exposure": {"weight": avg_w, **performance(const["returns"])},
         "sharpe_vs_buy_hold": sharpe_difference(chosen_returns, hold["returns"]),
+        "strategies": strategy_report,
         "realized_vol_stability": {
             # Spread of 30-day realized vol, annualized. Vol targeting should shrink it.
             "strategy_ann_vol_p10_p90": _rolling_vol_band(strat_daily_vol),
@@ -332,7 +391,7 @@ def study_symbol(symbol: str, refresh: bool = False) -> tuple[dict, dict]:
         },
     }
     series = {
-        "days": daily.index[test_days],
+        "days": test_index,
         "realized_ann_vol": annualize(test_rv),
         "forecast_ann_vol": annualize(f1[chosen][test_days - 1]),
         "roll30_ann_vol": annualize(f1["roll30"][test_days - 1]),
@@ -340,8 +399,33 @@ def study_symbol(symbol: str, refresh: bool = False) -> tuple[dict, dict]:
         "buy_hold": hold["returns"],
         "constant": const["returns"],
         "weights": sizing[chosen]["_sim"]["weights"],
+        "trend": strategies["trend"]["returns"],
+        "trend_vol_target": strategies["trend_vol_target"]["returns"],
     }
     return result, series
+
+
+def trend_score(close: np.ndarray, lookbacks=TREND_LOOKBACKS) -> np.ndarray:
+    """Share of lookbacks whose past return is positive, known at the end of day ``i``.
+
+    0, 1/3, 2/3 or 1 with the default three lookbacks. NaN until the longest one fits.
+    A gap day reuses the last close.
+    """
+    filled = pd.Series(close).ffill().to_numpy()
+    votes = []
+    for lookback in lookbacks:
+        past = np.full(len(filled), np.nan)
+        past[lookback:] = filled[:-lookback]
+        vote = (filled > past).astype(float)
+        vote[np.isnan(past) | np.isnan(filled)] = np.nan
+        votes.append(vote)
+    return np.mean(np.vstack(votes), axis=0)
+
+
+def _periods(index: pd.DatetimeIndex) -> dict[str, np.ndarray]:
+    out = {str(year): np.asarray(index.year == year) for year in sorted(set(index.year))}
+    out["since_2024-12-09"] = np.asarray(index >= pd.Timestamp("2024-12-09", tz="UTC"))
+    return out
 
 
 def _rolling_vol_band(daily_sd: np.ndarray) -> list[float]:
@@ -367,6 +451,8 @@ def run_study(symbols=DEFAULT_SYMBOLS, refresh: bool = False) -> tuple[dict, dic
             "cost_bps": COST_BPS,
             "bootstrap": {"block_mean_days": BLOCK, "draws": DRAWS},
             "bonferroni_alpha_sharpe": alpha,
+            "bonferroni_alpha_strategies": 0.05 / (3 * len(symbols)),
+            "trend_lookbacks": list(TREND_LOOKBACKS),
             "selection": "lowest validation QLIKE at h=1, naive excluded",
         },
         "results": results,

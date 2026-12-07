@@ -721,21 +721,18 @@ def _print_vol_study(payload: dict) -> None:
         chosen = result["chosen_model"]
         test = result["forecast_scores"]["h1"]["test"]["models"]
         dm = test[chosen]["dm_qlike_vs_roll30"] or {}
-        strat = result["sizing"][chosen]["performance"]
-        hold = result["buy_hold"]
-        sharpe = result["sharpe_vs_buy_hold"]
         p_value = dm.get("p")
         p_text = f"{p_value:.2g}" if p_value is not None else "n/a"
-        print(f"{symbol} test {result['test_days'][0]} .. {result['test_days'][1]}, model {chosen}")
+        print(f"{symbol} test {result['test_days'][0]} .. {result['test_days'][1]}, vol model {chosen}")
         print(f"  next-day QLIKE vs roll30: {test[chosen]['qlike_skill_vs_roll30']:+.1%} (DM p={p_text})")
-        print(
-            f"  max drawdown: hold {hold['max_drawdown']:.1%}, vol target {strat['max_drawdown']:.1%}; "
-            f"worst day: hold {hold['worst_day']:.1%}, vol target {strat['worst_day']:.1%}"
-        )
-        print(
-            f"  Sharpe: hold {hold['sharpe']:+.2f}, vol target {strat['sharpe']:+.2f}, "
-            f"diff 95% CI [{sharpe['ci95'][0]:+.2f}, {sharpe['ci95'][1]:+.2f}]"
-        )
+        for name, body in result["strategies"].items():
+            perf = body["performance"]
+            diff = body.get("sharpe_vs_buy_hold")
+            tail = f"  vs hold {diff['diff']:+.2f}, p={diff['p_one_sided']:.2f}" if diff else ""
+            print(
+                f"  {name:17s} CAGR {perf['cagr']:+.1%}  Sharpe {perf['sharpe']:+.2f}  "
+                f"max DD {perf['max_drawdown']:.0%}  worst day {perf['worst_day']:.1%}{tail}"
+            )
 
 
 def cmd_risk(args: argparse.Namespace) -> int:
@@ -782,6 +779,10 @@ def _print_risk(payload: dict) -> None:
     low, high = payload["range_80"]
     print(f"  80% range:         {price(low)} - {price(high)}")
     print(f"  Vol-target weight: {payload['vol_target_weight']:.2f}  (target {payload['target_ann_vol']:.0%}, cap {payload['cap']:g})")
+    trend = payload["trend"]
+    votes = ", ".join(f"{days}d {'up' if up else 'down'}" for days, up in trend["votes"].items())
+    print(f"  Trend score:       {trend['score']:.2f}  ({votes})")
+    print(f"  Trend x vol:       {payload['trend_vol_weight']:.2f}  <- suggested long weight")
     print(
         f"  Stop ({stop['sd_multiple']:g} SD):       {stop['distance_pct']:.2f}%  "
         f"long {price(stop['long_stop'])} / short {price(stop['short_stop'])}"
@@ -792,7 +793,7 @@ def _print_risk(payload: dict) -> None:
             f"  Size:              {size['units']:.6g} units, notional {price(size['notional'])}, "
             f"loss at stop {price(size['loss_at_stop'])} (limited by {size['binding']})"
         )
-    print("  Sizes risk only. It says nothing about direction. Not investment advice.")
+    print("  Trend score is a filter whose backtest edge is not statistically significant. Not investment advice.")
 
 
 def main(argv: list[str] | None = None) -> int:

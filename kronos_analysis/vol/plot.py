@@ -17,11 +17,18 @@ BLUE = "#2a6fdb"
 ORANGE = "#e08a1e"
 GREY = "#8a8f98"
 GREEN = "#1b8a5a"
+PURPLE = "#7a4fc9"
+LINES = (
+    ("buy_hold", "buy & hold", GREY),
+    ("strategy", "vol target", BLUE),
+    ("trend", "trend", ORANGE),
+    ("trend_vol_target", "trend x vol target", PURPLE),
+)
 
 
 def plot_vol_study(payload: dict, series: dict, path: str | Path) -> Path:
     symbols = list(payload["results"])
-    fig, axes = plt.subplots(3, len(symbols), figsize=(5.2 * len(symbols), 10.5), squeeze=False)
+    fig, axes = plt.subplots(3, len(symbols), figsize=(5.4 * len(symbols), 11), squeeze=False)
     for col, symbol in enumerate(symbols):
         result = payload["results"][symbol]
         data = series[symbol]
@@ -42,33 +49,32 @@ def plot_vol_study(payload: dict, series: dict, path: str | Path) -> Path:
             fontsize=10,
         )
         ax.set_ylabel("annualized vol")
+        ax.set_ylim(0, float(np.nanquantile(data["forecast_ann_vol"], 0.995)) * 1.3)
         ax.legend(fontsize=8, loc="upper left")
 
         ax = axes[1][col]
-        for key, label, color in (
-            ("buy_hold", "buy & hold", GREY),
-            ("constant", f"constant {result['constant_exposure']['weight']:.2f}", ORANGE),
-            ("strategy", f"vol target ({chosen})", BLUE),
-        ):
+        strategies = result["strategies"]
+        for key, label, color in LINES:
             equity = np.cumprod(1 + np.nan_to_num(data[key]))
-            ax.plot(days, equity, color=color, linewidth=1.1, label=label)
+            name = "vol_target" if key == "strategy" else key
+            sharpe = strategies[name]["performance"]["sharpe"]
+            ax.plot(days, equity, color=color, linewidth=1.1, label=f"{label} (Sharpe {sharpe:.2f})")
         ax.set_yscale("log")
-        sharpe = result["sharpe_vs_buy_hold"]
+        diff = strategies["trend_vol_target"]["sharpe_vs_buy_hold"]
         ax.set_title(
-            f"Equity, 10 bps costs. Sharpe diff {sharpe['diff']:+.2f} "
-            f"[{sharpe['ci95'][0]:+.2f}, {sharpe['ci95'][1]:+.2f}]",
+            f"Equity, 10 bps costs. Trend x vol vs hold: Sharpe {diff['diff']:+.2f}\n"
+            f"95% CI [{diff['ci95'][0]:+.2f}, {diff['ci95'][1]:+.2f}], one-sided p={diff['p_one_sided']:.2f}",
             fontsize=10,
         )
         ax.legend(fontsize=8, loc="lower left")
 
         ax = axes[2][col]
-        for key, color in (("buy_hold", GREY), ("constant", ORANGE), ("strategy", BLUE)):
+        for key, _, color in LINES:
             ax.plot(days, drawdown_curve(data[key]) * 100, color=color, linewidth=1.0)
         ax.set_title(
-            "Drawdown %: hold {:.0f}, const {:.0f}, target {:.0f}".format(
-                result["buy_hold"]["max_drawdown"] * 100,
-                result["constant_exposure"]["max_drawdown"] * 100,
-                result["sizing"][chosen]["performance"]["max_drawdown"] * 100,
+            "Max drawdown %: hold {:.0f}, vol {:.0f}, trend {:.0f}, both {:.0f}".format(
+                *(strategies[name]["performance"]["max_drawdown"] * 100
+                  for name in ("buy_hold", "vol_target", "trend", "trend_vol_target"))
             ),
             fontsize=10,
         )
@@ -76,7 +82,7 @@ def plot_vol_study(payload: dict, series: dict, path: str | Path) -> Path:
     for ax in axes.flat:
         ax.tick_params(axis="x", labelrotation=30, labelsize=8)
         ax.grid(alpha=0.25)
-    fig.suptitle("Volatility forecasts and long-only vol targeting, test block. Not investment advice.", fontsize=11)
+    fig.suptitle("Volatility forecasts, vol targeting and a trend filter, test block only. Not investment advice.", fontsize=11)
     fig.tight_layout()
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)

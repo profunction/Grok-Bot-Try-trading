@@ -17,6 +17,15 @@
   ],
   "target_ann_vol": 0.35081858793129633,
   "vol_target_weight": 0.35998794995013406,
+  "trend": {
+    "score": 0.0,
+    "votes": {
+      "20": false,
+      "60": false,
+      "120": false
+    }
+  },
+  "trend_vol_weight": 0.0,
   "cap": 1.0,
   "stop": {
     "sd_multiple": 2.0,
@@ -32,7 +41,9 @@
       "garch": 1.138419317946431,
       "har": 0.9745286973630427,
       "shar": 0.9098305977821542,
-      "combo": 1.0121752881983697
+      "combo": 1.0121752881983697,
+      "har_gk": 0.9807736093721489,
+      "har_full": 0.886020734216073
     },
     "h7": {
       "naive": 0.9842320958883274,
@@ -41,7 +52,9 @@
       "garch": 0.9269215214340562,
       "har": 0.7809093863886458,
       "shar": 0.7303902090408861,
-      "combo": 0.8170011901481143
+      "combo": 0.8170011901481143,
+      "har_gk": 0.7868845002302151,
+      "har_full": 0.731073104841208
     }
   },
   "disclaimer": "Not investment advice. This sizes risk; it says nothing about direction.",

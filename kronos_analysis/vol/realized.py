@@ -23,7 +23,9 @@ def daily_realized(frame: pd.DataFrame, bars_per_day: int = 24) -> pd.DataFrame:
     """
     if frame.empty:
         raise ValueError("no bars")
-    data = frame[["timestamps", "close"]].copy()
+    has_range = {"open", "high", "low"}.issubset(frame.columns)
+    columns = ["timestamps", "open", "high", "low", "close"] if has_range else ["timestamps", "close"]
+    data = frame[columns].copy()
     data["timestamps"] = pd.to_datetime(data["timestamps"], utc=True)
     data = data.sort_values("timestamps").drop_duplicates("timestamps")
     data["ret"] = np.log(data["close"].astype(float)).diff()
@@ -32,6 +34,14 @@ def daily_realized(frame: pd.DataFrame, bars_per_day: int = 24) -> pd.DataFrame:
     data["sq"] = data["ret"] ** 2
     data["neg"] = np.where(data["ret"] < 0, data["sq"], 0.0)
     data["pos"] = np.where(data["ret"] > 0, data["sq"], 0.0)
+    if has_range:
+        # Garman-Klass per bar: 0.5 ln(H/L)^2 - (2 ln 2 - 1) ln(C/O)^2. Uses the
+        # intrabar range, which is less noisy than one close-to-close return.
+        hl = np.log(data["high"].astype(float) / data["low"].astype(float))
+        co = np.log(data["close"].astype(float) / data["open"].astype(float))
+        data["gk"] = (0.5 * hl**2 - (2 * np.log(2) - 1) * co**2).clip(lower=0)
+    else:
+        data["gk"] = data["sq"]
 
     grouped = data.groupby("day")
     out = pd.DataFrame(
@@ -41,11 +51,12 @@ def daily_realized(frame: pd.DataFrame, bars_per_day: int = 24) -> pd.DataFrame:
             "rv": grouped["sq"].sum(),
             "rs_neg": grouped["neg"].sum(),
             "rs_pos": grouped["pos"].sum(),
+            "gk": grouped["gk"].sum(),
         }
     )
     keep = out["n"] >= MIN_BAR_SHARE * bars_per_day
     scale = bars_per_day / out["n"].clip(lower=1)
-    for column in ("rv", "rs_neg", "rs_pos"):
+    for column in ("rv", "rs_neg", "rs_pos", "gk"):
         out[column] = out[column] * scale
     out = out[keep]
     full = pd.date_range(out.index.min(), out.index.max(), freq="D", tz="UTC")

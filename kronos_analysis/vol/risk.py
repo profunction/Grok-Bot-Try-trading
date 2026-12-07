@@ -62,6 +62,11 @@ def risk_readout(
         target_vol = float(np.median(history_ann))
     weight = min(cap, target_vol / ann1)
     percentile = float(stats.percentileofscore(history_ann, ann1))
+    from kronos_analysis.vol.study import TREND_LOOKBACKS, trend_score
+
+    closes = daily["close"].ffill().to_numpy(dtype=float)
+    score = float(trend_score(closes)[-1])
+    votes = {str(lb): bool(closes[-1] > closes[-1 - lb]) for lb in TREND_LOOKBACKS}
 
     last_close = float(daily["close"].iloc[-1])
     stop_move = stop_sd * sd1
@@ -82,6 +87,8 @@ def risk_readout(
         "range_80": [last_close * math.exp(-z80 * sd1), last_close * math.exp(z80 * sd1)],
         "target_ann_vol": target_vol,
         "vol_target_weight": weight,
+        "trend": {"score": score, "votes": votes},
+        "trend_vol_weight": score * weight,
         "cap": cap,
         "stop": {
             "sd_multiple": stop_sd,
