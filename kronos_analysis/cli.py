@@ -169,6 +169,11 @@ def build_parser() -> argparse.ArgumentParser:
     stack.add_argument("--json-out", default="examples/stack_comparison.json")
     stack.add_argument("--chart-out", default="examples/stack_comparison.png")
 
+    xstack = sub.add_parser("xstack", help="ridge ablation on the lagged X-sentiment window")
+    xstack.add_argument("--cache-dir", default="outputs/forecast_cache")
+    xstack.add_argument("--json-out", default="examples/x_sentiment_comparison.json")
+    xstack.add_argument("--chart-out", default="examples/x_sentiment_comparison.png")
+
     signal = sub.add_parser("signal", help="latest combined signal, with news if a source responds")
     signal.add_argument("--symbol", default="BTC/USDT")
     signal.add_argument("--timeframe", default="1h")
@@ -559,6 +564,41 @@ def cmd_stack(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_xstack(args: argparse.Namespace) -> int:
+    from kronos_analysis.plotting import plot_x_ablation
+    from kronos_analysis.stack.external import run_x_study
+
+    payload = run_x_study(Path(args.cache_dir))
+    json_path = Path(args.json_out)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    chart = plot_x_ablation(payload, args.chart_out)
+    print(f"Wrote {json_path}")
+    print(f"Wrote {chart}")
+    _print_xstack(payload)
+    return 0
+
+
+def _print_xstack(payload: dict) -> None:
+    print("Test skill vs flat on the X-covered windows.")
+    for item in payload["series"]:
+        cells = [
+            ("timestral", item["references"]["timestral-28m"]["test"]["scores"]["horizon_mae_skill"]),
+            ("mean", item["references"]["simple_mean"]["test"]["scores"]["horizon_mae_skill"]),
+            ("price", item["stacks"]["price"]["test"]["scores"]["horizon_mae_skill"]),
+            ("x", item["stacks"]["x"]["test"]["scores"]["horizon_mae_skill"]),
+            ("x+news", item["stacks"]["x_news"]["test"]["scores"]["horizon_mae_skill"]),
+        ]
+        rendered = " ".join(
+            f"{name}={value:+.3f}" if value is not None else f"{name}=n/a" for name, value in cells
+        )
+        split = item["split"]
+        print(
+            f"  {item['symbol']} {item['timeframe']} n={item['n_x_covered']} "
+            f"test={split['n_test']}: {rendered}"
+        )
+
+
 def cmd_signal(args: argparse.Namespace) -> int:
     from kronos_analysis.stack.study import live_signal
 
@@ -599,6 +639,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_stack(args)
         if args.command == "signal":
             return cmd_signal(args)
+        if args.command == "xstack":
+            return cmd_xstack(args)
     except (ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

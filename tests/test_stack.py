@@ -100,6 +100,45 @@ def test_headline_count_accepts_an_empty_frame():
     assert _headline_count({"headlines": {}}, "BTC/USDT") == 0
 
 
+def test_x_sentiment_lag_and_unchanged_file_values():
+    from kronos_analysis.stack.external import (
+        X_CHANGE_COLUMNS,
+        covered_split,
+        glassnode_next_day,
+        load_x_sentiment,
+        x_features_for,
+        x_sentiment_day,
+    )
+
+    assert x_sentiment_day("2026-11-30T00:00:00Z", "1d") == pd.Timestamp("2026-11-29", tz="UTC")
+    assert x_sentiment_day("2026-11-30T22:00:00Z", "1h") == pd.Timestamp("2026-11-29", tz="UTC")
+    assert x_sentiment_day("2026-12-01T00:00:00Z", "1h") == pd.Timestamp("2026-11-30", tz="UTC")
+    assert x_sentiment_day("2026-12-01T00:00:00Z", "4h") == pd.Timestamp("2026-11-30", tz="UTC")
+
+    btc = load_x_sentiment("BTC")
+    sol = load_x_sentiment("SOL")
+    assert len(btc) == 120 and len(sol) == 120
+    assert float(btc.loc[btc["d"] == "08-09", "ms"].iloc[0]) == 0.421
+    assert float(btc.loc[btc["d"] == "12-06", "ms"].iloc[0]) == 0.191
+    assert float(btc.loc[btc["d"] == "10-07", "rob"].iloc[0]) == -0.577
+    assert float(sol.loc[sol["d"] == "08-09", "ms"].iloc[0]) == 0.588
+    assert float(sol.loc[sol["d"] == "12-06", "ms"].iloc[0]) == 0.476
+    assert list(sol.loc[sol["d"] == "10-13", "pos"].iloc[0:1]) == [0.0]
+
+    same_day = x_features_for("BTC", "1h", "2026-08-09T12:00:00Z")
+    assert same_day["x_ms"] != same_day["x_ms"]
+    first = x_features_for("BTC", "1h", "2026-08-11T05:00:00Z")
+    assert first["x_ms"] == 0.434
+    assert abs(first["x_ms_chg"] - (0.434 - 0.421)) < 1e-12
+    assert "exchange_balance" not in X_CHANGE_COLUMNS
+
+    report = glassnode_next_day("BTC")
+    assert report["n_file_rows"] == 31
+    assert report["tests"][0]["n"] == 29
+    assert report["crash_window"]["from"] == "2026-12-02"
+    assert covered_split(160) == (16, 120, 24)
+
+
 def test_signed_sentiment_labels():
     assert signed_sentiment("Bullish", 0.9) == 0.9
     assert signed_sentiment("LABEL_0", 0.7) == -0.7

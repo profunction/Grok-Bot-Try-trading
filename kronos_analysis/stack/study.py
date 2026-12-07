@@ -292,6 +292,8 @@ def feature_matrix(windows: list[dict], columns: list[str]) -> np.ndarray:
                     values.append(abs(previous["base_returns"][model] - previous["actual_return"]))
             elif column in window["regime"]:
                 values.append(window["regime"][column])
+            elif column.startswith("x_"):
+                values.append(window.get("x", {}).get(column, float("nan")))
             else:
                 values.append(window["news"].get(column, float("nan")))
         rows.append(values)
@@ -351,10 +353,18 @@ def _approaches_80(curve: list[dict]) -> dict:
     }
 
 
-def evaluate_feature_set(windows: list[dict], columns: list[str]) -> dict:
+def evaluate_feature_set(
+    windows: list[dict],
+    columns: list[str],
+    min_train: int = MIN_TRAIN,
+    n_test: int = N_TEST,
+    n_holdout: int = N_HOLDOUT,
+) -> dict:
     features = feature_matrix(windows, columns)
     returns = np.array([window["actual_return"] for window in windows])
-    fitted = walk_forward_predict(features, returns)
+    fitted = walk_forward_predict(
+        features, returns, min_train=min_train, n_test=n_test, n_holdout=n_holdout
+    )
     band = confidence_and_band(fitted["mean"], fitted["abs_move"])
     return {
         "columns": columns,
@@ -363,7 +373,7 @@ def evaluate_feature_set(windows: list[dict], columns: list[str]) -> dict:
     }
 
 
-def reference_forecasts(windows: list[dict]) -> dict:
+def reference_forecasts(windows: list[dict], min_train: int = MIN_TRAIN, n_test: int = N_TEST) -> dict:
     """Timestral alone and the simple mean of the foundation models, same windows."""
     out = {}
     for name, series in {
@@ -376,8 +386,8 @@ def reference_forecasts(windows: list[dict]) -> dict:
         dummy_abs = np.full_like(predicted, np.nanmedian(np.abs(predicted)))
         band = confidence_and_band(predicted, np.maximum(np.abs(predicted), 1e-4))
         # References are not a stack; score the same test and hold-out slices.
-        test = slice(MIN_TRAIN, MIN_TRAIN + N_TEST)
-        hold = slice(MIN_TRAIN + N_TEST, None)
+        test = slice(min_train, min_train + n_test)
+        hold = slice(min_train + n_test, None)
         out[name] = {
             "test": _slice_metrics(windows, predicted, band, test),
             "holdout": _slice_metrics(windows, predicted, band, hold),
@@ -558,13 +568,29 @@ def live_signal(symbol: str, timeframe: str, cache_dir: Path | None = None, devi
     origins = list(pd.to_datetime(ends, utc=True))
     context = collect_context([symbol.split("/")[0]], origins)
     windows = build_windows(symbol, timeframe, cache_dir, context)
+    from kronos_analysis.stack.external import (
+        X_CHANGE_COLUMNS,
+        apply_x_sentiment,
+        glassnode_snapshot,
+        x_features_for,
+        x_sentiment_day,
+    )
+
+    base = symbol.split("/")[0]
+    x_present = apply_x_sentiment(windows, base, timeframe)
     columns = price_columns() + news_columns(PRIMARY_SENTIMENT)
+    x_used = False
+    if x_present:
+        covered = [window for window in windows if np.isfinite(window.get("x", {}).get("x_ms", np.nan))]
+        if len(covered) >= MIN_TRAIN:
+            windows = covered
+            columns = columns + list(X_CHANGE_COLUMNS)
+            x_used = True
     features = feature_matrix(windows, columns)
     returns = np.array([window["actual_return"] for window in windows], dtype=float)
 
     fetched = fetch_ohlcv(symbol, timeframe, limit=LOOKBACK + 80)
     frame = fetched.frame.reset_index(drop=True)
-    base = symbol.split("/")[0]
     try:
         funding, funding_source = fetch_perpetual_funding(base, frame["timestamps"].iloc[0], frame["timestamps"].iloc[-1])
     except Exception as exc:
@@ -648,6 +674,7 @@ def live_signal(symbol: str, timeframe: str, cache_dir: Path | None = None, devi
         "regime": regime,
         "actual_return": float("nan"),
         "news": news,
+        "x": x_features_for(base, timeframe, live_origin) if x_used else {},
     }
     vector = feature_matrix([previous, live_window], columns)[1:]
     # The lag-error columns read the previous window, which is what the slice above sets up.
@@ -691,6 +718,13 @@ def live_signal(symbol: str, timeframe: str, cache_dir: Path | None = None, devi
             "price_source": fetched.source,
             "funding_source": funding_source,
             "sentiment_skipped": context_skipped,
+            "x_sentiment": {
+                "used": x_used,
+                "file_present": x_present,
+                "day": None if not x_used else str(x_sentiment_day(live_origin, timeframe).date()),
+                "features": live_window.get("x") or None,
+            },
+            "glassnode": glassnode_snapshot(base, live_origin, timeframe),
             "disclaimer": "Research output. Not a trading recommendation.",
         }
     )

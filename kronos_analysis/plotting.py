@@ -284,6 +284,42 @@ def plot_stack_report(payload: dict, path: str | Path) -> Path:
     return path
 
 
+def plot_x_ablation(payload: dict, path: str | Path) -> Path:
+    """Test skill for Timestral, the simple mean, and the three X ridge variants."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    series = payload["series"]
+    labels = [f"{item['symbol']} {item['timeframe']}" for item in series]
+    names = ["timestral", "simple mean", "price", "price+X", "price+X+news"]
+    skill = np.full((len(series), len(names)), np.nan)
+    keys = (
+        ("references", "timestral-28m"),
+        ("references", "simple_mean"),
+        ("stacks", "price"),
+        ("stacks", "x"),
+        ("stacks", "x_news"),
+    )
+    for row, item in enumerate(series):
+        for col, (group, name) in enumerate(keys):
+            skill[row, col] = _skill(item[group][name]["test"])
+    fig, ax = plt.subplots(figsize=(10.5, 4.8))
+    _draw_heatmap(
+        ax,
+        skill,
+        labels,
+        names,
+        "Test horizon skill vs flat on the X-covered windows (above 0 beats a flat close)",
+        center=0.0,
+        cmap="RdYlGn",
+        fmt="{:.3f}",
+    )
+    fig.suptitle("X sentiment ablation. Not financial advice.", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(path, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return path
+
+
 def _skill(block: dict):
     value = block["scores"]["horizon_mae_skill"]
     return np.nan if value is None else value
