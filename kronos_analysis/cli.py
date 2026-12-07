@@ -1,0 +1,386 @@
+"""Command line for Kronos K-line forecasts and walk-forward checks."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from kronos_analysis import DISCLAIMER, DISCLAIMER_ZH
+from kronos_analysis.data import fetch_ohlcv
+from kronos_analysis.engine import (
+    MODELS,
+    default_backtest_path,
+    default_forecast_paths,
+    load_predictor,
+    resolve_device,
+    run_backtest,
+    run_forecast,
+    set_seed,
+)
+from kronos_analysis.timeframes import SUPPORTED_TIMEFRAMES, clamp_lookback
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected an integer") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return number
+
+
+def _probability(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a number") from exc
+    if not 0.0 < number <= 1.0:
+        raise argparse.ArgumentTypeError("must be in (0, 1]")
+    return number
+
+
+def _quantile(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a number") from exc
+    if not 0.0 <= number <= 1.0:
+        raise argparse.ArgumentTypeError("must be in [0, 1]")
+    return number
+
+
+def _add_common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--symbol", required=True, help="BTC/USDT, SOL/USDT, AAPL, GC=F, ...")
+    parser.add_argument(
+        "--timeframe",
+        default="1h",
+        help=f"candle size ({', '.join(SUPPORTED_TIMEFRAMES)})",
+    )
+    parser.add_argument(
+        "--market",
+        default="auto",
+        choices=["auto", "crypto", "equity"],
+        help="auto treats BTC/USDT as crypto and AAPL or GC=F as equity",
+    )
+    parser.add_argument(
+        "--source",
+        default="auto",
+        help="auto, binance, okx, kucoin, kraken, coinbase, or yfinance",
+    )
+    parser.add_argument(
+        "--model",
+        default="small",
+        choices=sorted(MODELS),
+        help="Kronos checkpoint. small is the CPU default",
+    )
+    parser.add_argument("--device", default="auto", help="auto, cpu, cuda, cuda:0, or mps")
+    parser.add_argument("--temperature", type=float, default=1.0, help="sampling temperature T")
+    parser.add_argument("--top-p", type=_probability, default=0.9, dest="top_p")
+    parser.add_argument("--top-k", type=int, default=0, dest="top_k")
+    parser.add_argument("--seed", type=int, default=42)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="kronos_analysis",
+        description=(
+            "Forecast K-lines with Kronos and check the forecast against a "
+            "last-close persistence baseline. Not financial advice."
+        ),
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    predict = sub.add_parser("predict", help="forecast the next N candles")
+    _add_common(predict)
+    predict.add_argument("--lookback", type=_positive_int, default=400)
+    predict.add_argument("--pred-len", type=_positive_int, default=24, dest="pred_len")
+    predict.add_argument("--samples", type=_positive_int, default=8, help="forecast paths")
+    predict.add_argument("--lower-q", type=_quantile, default=0.1, dest="lower_q")
+    predict.add_argument("--upper-q", type=_quantile, default=0.9, dest="upper_q")
+    predict.add_argument("--chart-out", default=None, help="PNG path. Default: outputs/<symbol>_<tf>_forecast.png")
+    predict.add_argument("--json-out", default=None, help="JSON path. Default: outputs/<symbol>_<tf>_forecast.json")
+    predict.add_argument("--no-chart", action="store_true")
+    predict.add_argument("--no-json", action="store_true")
+    predict.add_argument("--print-json", action="store_true", help="also print the JSON document")
+
+    backtest = sub.add_parser("backtest", help="walk-forward check versus last-close persistence")
+    _add_common(backtest)
+    backtest.add_argument("--lookback", type=_positive_int, default=256)
+    backtest.add_argument("--pred-len", type=_positive_int, default=12, dest="pred_len")
+    backtest.add_argument("--windows", type=_positive_int, default=3)
+    backtest.add_argument(
+        "--stride",
+        type=_positive_int,
+        default=None,
+        help="bars between windows. Default: pred-len (non-overlapping)",
+    )
+    backtest.add_argument(
+        "--samples",
+        type=_positive_int,
+        default=1,
+        help="paths per window. The median close is the scored forecast",
+    )
+    backtest.add_argument("--json-out", default=None)
+    backtest.add_argument("--no-json", action="store_true")
+    backtest.add_argument("--print-json", action="store_true")
+    backtest.add_argument("--verbose-sampling", action="store_true")
+    return parser
+
+
+def _format_price(value: float) -> str:
+    magnitude = abs(value)
+    if magnitude >= 100:
+        return f"{value:.2f}"
+    if magnitude >= 1:
+        return f"{value:.4f}"
+    return f"{value:.6f}"
+
+
+def _print_predict(payload: dict) -> None:
+    summary = payload["summary"]
+    confidence = summary["confidence"]
+    confidence_text = "n/a (single sample, no spread)" if confidence is None else f"{confidence:.3f}"
+    print(f"Symbol:          {payload['symbol']}")
+    print(f"Market:          {payload['market']}")
+    print(f"Source:          {payload['source']}")
+    print(f"Timeframe:       {payload['timeframe']}")
+    print(f"As of:           {payload['as_of']}")
+    print(f"Last close:      {_format_price(payload['last_close'])}")
+    print(f"Model:           {payload['model']}")
+    print(f"Device:          {payload['device']}")
+    print(f"Lookback:        {payload['inputs']['lookback']} (max context {payload['inputs']['max_context']})")
+    print(f"Pred length:     {payload['inputs']['pred_len']}")
+    print(f"Samples:         {payload['inputs']['sample_count']}")
+    print()
+    print(f"Direction:       {summary['direction']}")
+    print(f"Expected move:   {summary['expected_pct_change']:+.3f}%")
+    print(
+        f"Confidence:      {confidence_text}  "
+        f"(agreement {summary['sample_agreement']:.2f}, "
+        f"band width {summary['relative_band_width'] * 100:.2f}% of price)"
+    )
+    print(
+        "Horizon close:   "
+        f"median {_format_price(summary['horizon_close_median'])}  "
+        f"[{_format_price(summary['horizon_close_lower'])}, "
+        f"{_format_price(summary['horizon_close_upper'])}]"
+    )
+    print()
+    print("Forecast closes, median [lower, upper]:")
+    rows = payload["forecast"]
+    show = rows if len(rows) <= 8 else rows[:2] + [None] + rows[-2:]
+    for row in show:
+        if row is None:
+            print("  ...")
+            continue
+        print(
+            f"  {row['timestamp']}  {_format_price(row['close'])}  "
+            f"[{_format_price(row['close_lower'])}, {_format_price(row['close_upper'])}]"
+        )
+    print()
+    print(f"Elapsed:         {payload['elapsed_seconds']:.1f}s")
+    if payload.get("chart_path"):
+        print(f"Chart:           {payload['chart_path']}")
+    if payload.get("json_path"):
+        print(f"JSON:            {payload['json_path']}")
+    print()
+    print(DISCLAIMER)
+    print(DISCLAIMER_ZH)
+
+
+def _print_backtest(payload: dict) -> None:
+    metrics = payload["metrics"]
+    accuracy = metrics["horizon_direction_accuracy"] * 100.0
+    print(f"Symbol:          {payload['symbol']}")
+    print(f"Source:          {payload['source']}")
+    print(f"Timeframe:       {payload['timeframe']}")
+    print(f"Model:           {payload['model']}")
+    print(f"Device:          {payload['device']}")
+    print(
+        "Windows:         "
+        f"{metrics['n_windows']}  lookback {payload['inputs']['lookback']}  "
+        f"pred_len {payload['inputs']['pred_len']}  stride {payload['inputs']['stride']}  "
+        f"samples {payload['inputs']['sample_count']}"
+    )
+    print(
+        "Direction acc.:  "
+        f"{accuracy:.1f}% ({metrics['horizon_direction_correct']}/{metrics['n_windows']}) "
+        "at the horizon. 50% is a coin flip."
+    )
+    print(
+        "Path MAE:        "
+        f"model {_format_price(metrics['path_mae'])}   "
+        f"persistence {_format_price(metrics['persistence_path_mae'])}   "
+        f"skill {_fmt_skill(metrics['path_mae_skill'])}"
+    )
+    print(
+        "Path MAPE:       "
+        f"model {metrics['path_mape_pct']:.3f}%   "
+        f"persistence {metrics['persistence_path_mape_pct']:.3f}%"
+    )
+    print(
+        "Horizon MAE:     "
+        f"model {_format_price(metrics['horizon_mae'])}   "
+        f"persistence {_format_price(metrics['persistence_horizon_mae'])}   "
+        f"skill {_fmt_skill(metrics['horizon_mae_skill'])}"
+    )
+    print(
+        "Horizon MAPE:    "
+        f"model {metrics['horizon_mape_pct']:.3f}%   "
+        f"persistence {metrics['persistence_horizon_mape_pct']:.3f}%"
+    )
+    print()
+    print("Per window (pred direction vs actual, horizon close):")
+    for window in payload["windows"]:
+        mark = "hit" if window["direction_correct"] else "miss"
+        print(
+            f"  {window['context_end']}  {mark:4}  "
+            f"pred {window['pred_direction']:4} {_format_price(window['horizon_pred'])}  "
+            f"actual {window['actual_direction']:4} {_format_price(window['horizon_actual'])}"
+        )
+    print()
+    print(f"Elapsed:         {payload['elapsed_seconds']:.1f}s")
+    if payload.get("json_path"):
+        print(f"JSON:            {payload['json_path']}")
+    print()
+    print("Skill = 1 - model_MAE / persistence_MAE. Positive means closer than a flat last close.")
+    print("A handful of windows is a smoke check, not evidence of an edge.")
+    print(DISCLAIMER)
+    print(DISCLAIMER_ZH)
+
+
+def _fmt_skill(value) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:+.3f}"
+
+
+def cmd_predict(args) -> int:
+    if args.temperature <= 0:
+        raise ValueError("temperature must be > 0")
+    if args.lower_q >= args.upper_q:
+        raise ValueError("lower-q must be below upper-q")
+    if args.top_k < 0:
+        raise ValueError("top-k must be >= 0")
+    lookback, note = clamp_lookback(args.lookback, MODELS[args.model]["max_context"])
+    if note:
+        print(note, file=sys.stderr)
+    print(f"Fetching {args.symbol} {args.timeframe} ({lookback} closed bars)...", flush=True)
+    fetched = fetch_ohlcv(
+        args.symbol,
+        args.timeframe,
+        limit=lookback,
+        market=args.market,
+        source=args.source,
+    )
+    history = fetched.frame.tail(lookback).reset_index(drop=True)
+    device = resolve_device(args.device)
+    print(f"Source: {fetched.source}. Loading {MODELS[args.model]['model_id']} on {device}...", flush=True)
+    if args.seed is not None:
+        set_seed(args.seed)
+    predictor, spec = load_predictor(args.model, device)
+    chart_path, json_path = default_forecast_paths(fetched.symbol, fetched.timeframe)
+    if args.chart_out:
+        chart_path = args.chart_out
+    if args.json_out:
+        json_path = args.json_out
+    payload = run_forecast(
+        history=history,
+        predictor=predictor,
+        spec=spec,
+        symbol=fetched.symbol,
+        timeframe=fetched.timeframe,
+        market=fetched.market,
+        source=fetched.source,
+        device=device,
+        pred_len=args.pred_len,
+        sample_count=args.samples,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        top_k=args.top_k,
+        lower_q=args.lower_q,
+        upper_q=args.upper_q,
+        seed=args.seed,
+        chart_path=None if args.no_chart else Path(chart_path),
+        json_path=None if args.no_json else Path(json_path),
+    )
+    payload["chart_path"] = None if args.no_chart else str(chart_path)
+    payload["json_path"] = None if args.no_json else str(json_path)
+    _print_predict(payload)
+    if args.print_json:
+        public = {key: value for key, value in payload.items() if not key.startswith("_")}
+        print(json.dumps(public, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_backtest(args) -> int:
+    if args.temperature <= 0:
+        raise ValueError("temperature must be > 0")
+    if args.top_k < 0:
+        raise ValueError("top-k must be >= 0")
+    stride = args.pred_len if args.stride is None else args.stride
+    lookback, note = clamp_lookback(args.lookback, MODELS[args.model]["max_context"])
+    if note:
+        print(note, file=sys.stderr)
+    needed = lookback + (args.windows - 1) * stride + args.pred_len
+    print(
+        f"Fetching {args.symbol} {args.timeframe} ({needed} closed bars for {args.windows} windows)...",
+        flush=True,
+    )
+    fetched = fetch_ohlcv(
+        args.symbol,
+        args.timeframe,
+        limit=needed,
+        market=args.market,
+        source=args.source,
+    )
+    history = fetched.frame.tail(needed).reset_index(drop=True)
+    device = resolve_device(args.device)
+    print(f"Source: {fetched.source}. Loading {MODELS[args.model]['model_id']} on {device}...", flush=True)
+    if args.seed is not None:
+        set_seed(args.seed)
+    predictor, spec = load_predictor(args.model, device)
+    json_path = Path(args.json_out) if args.json_out else default_backtest_path(fetched.symbol, fetched.timeframe)
+    payload = run_backtest(
+        history=history,
+        predictor=predictor,
+        spec=spec,
+        symbol=fetched.symbol,
+        timeframe=fetched.timeframe,
+        market=fetched.market,
+        source=fetched.source,
+        device=device,
+        lookback=lookback,
+        pred_len=args.pred_len,
+        n_windows=args.windows,
+        stride=stride,
+        sample_count=args.samples,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        top_k=args.top_k,
+        json_path=None if args.no_json else json_path,
+        verbose=args.verbose_sampling,
+    )
+    payload["json_path"] = None if args.no_json else str(json_path)
+    _print_backtest(payload)
+    if args.print_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "predict":
+            return cmd_predict(args)
+        if args.command == "backtest":
+            return cmd_backtest(args)
+    except (ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    parser.error(f"unknown command {args.command}")
+    return 2

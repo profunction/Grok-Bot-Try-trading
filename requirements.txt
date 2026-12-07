@@ -1,0 +1,16 @@
+# Kronos K-line analysis. Torch wheels:
+#   macOS (CPU or MPS):  pip install -r requirements.txt
+#   NVIDIA GPU:          pip install -r requirements.txt
+#   Linux CPU only:      pip install torch --index-url https://download.pytorch.org/whl/cpu
+#                        pip install -r requirements.txt
+torch>=2.1
+numpy>=1.26
+pandas>=2.2
+einops>=0.8
+huggingface_hub>=0.23,<1
+matplotlib>=3.8
+tqdm>=4.66
+safetensors>=0.4
+yfinance>=0.2.40
+requests>=2.31
+pytest>=8
