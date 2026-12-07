@@ -320,6 +320,31 @@ def plot_x_ablation(payload: dict, path: str | Path) -> Path:
     return path
 
 
+def plot_timestral_upgrades(payload: dict, path: str | Path) -> Path:
+    """Test and hold-out horizon skill for every Timestral variant."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    series = payload["series"]
+    labels = [f"{item['symbol']} {item['timeframe']}" for item in series]
+    names = list(series[0]["variants"])
+    fig, axes = plt.subplots(2, 1, figsize=(max(12, len(names) * 1.15), 7.2))
+    for axis, split, title in (
+        (axes[0], "test", "120-window test skill vs flat (above 0 beats a flat close)"),
+        (axes[1], "holdout", "24-window hold-out skill vs flat"),
+    ):
+        skill = np.full((len(series), len(names)), np.nan)
+        for row, item in enumerate(series):
+            for col, name in enumerate(names):
+                skill[row, col] = _skill(item["variants"][name][split])
+        _draw_heatmap(axis, skill, labels, names, title, center=0.0, cmap="RdYlGn", fmt="{:.3f}")
+    adopted = payload.get("adoption", {}).get("adopted")
+    fig.suptitle(f"Timestral upgrades. Adopted: {adopted or 'none'}. Not financial advice.", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(path, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return path
+
+
 def _skill(block: dict):
     value = block["scores"]["horizon_mae_skill"]
     return np.nan if value is None else value

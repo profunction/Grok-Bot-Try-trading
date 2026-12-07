@@ -174,12 +174,20 @@ def build_parser() -> argparse.ArgumentParser:
     xstack.add_argument("--json-out", default="examples/x_sentiment_comparison.json")
     xstack.add_argument("--chart-out", default="examples/x_sentiment_comparison.png")
 
+    upgrades = sub.add_parser("timestral-upgrades", help="compare Timestral context, adapter, conformal, and regime gates")
+    upgrades.add_argument("--cache-dir", default="outputs/forecast_cache")
+    upgrades.add_argument("--json-out", default="examples/timestral_upgrades.json")
+    upgrades.add_argument("--chart-out", default="examples/timestral_upgrades.png")
+
     signal = sub.add_parser("signal", help="latest combined signal, with news if a source responds")
     signal.add_argument("--symbol", default="BTC/USDT")
     signal.add_argument("--timeframe", default="1h")
     signal.add_argument("--cache-dir", default="outputs/forecast_cache")
     signal.add_argument("--device", default="cpu")
     signal.add_argument("--json-out", default=None)
+    signal.add_argument("--forecaster", default="stack", choices=["stack", "timestral"])
+    signal.add_argument("--variant", default="adopted", help="timestral variant, or adopted")
+    signal.add_argument("--study", default="examples/timestral_upgrades.json")
     return parser
 
 
@@ -599,7 +607,54 @@ def _print_xstack(payload: dict) -> None:
         )
 
 
+def cmd_timestral_upgrades(args: argparse.Namespace) -> int:
+    from kronos_analysis.plotting import plot_timestral_upgrades
+    from kronos_analysis.timestral_upgrades import run_timestral_upgrades
+
+    payload = run_timestral_upgrades(Path(args.cache_dir))
+    json_path = Path(args.json_out)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    chart = plot_timestral_upgrades(payload, args.chart_out)
+    print(f"Wrote {json_path}")
+    print(f"Wrote {chart}")
+    _print_timestral(payload)
+    return 0
+
+
+def _print_timestral(payload: dict) -> None:
+    adopted = payload["adoption"]["adopted"]
+    print(f"Adopted: {adopted or 'none'}")
+    names = list(payload["series"][0]["variants"])
+    print("Mean test skill / mean hold-out skill")
+    for name in names:
+        test = []
+        hold = []
+        for item in payload["series"]:
+            test.append(item["variants"][name]["test"]["scores"]["horizon_mae_skill"] or 0.0)
+            hold.append(item["variants"][name]["holdout"]["scores"]["horizon_mae_skill"] or 0.0)
+        print(f"  {name}: {sum(test)/len(test):+.3f} / {sum(hold)/len(hold):+.3f}")
+
+
 def cmd_signal(args: argparse.Namespace) -> int:
+    if getattr(args, "forecaster", "stack") == "timestral":
+        from kronos_analysis.timestral_upgrades import live_timestral_signal
+
+        study = None
+        study_path = Path(args.study)
+        if study_path.exists():
+            study = json.loads(study_path.read_text(encoding="utf-8"))
+        if args.variant != "adopted" and study is not None:
+            study = json.loads(json.dumps(study))
+            study.setdefault("adoption", {})["adopted"] = None if args.variant == "baseline" else args.variant
+        payload = live_timestral_signal(args.symbol, args.timeframe, study, cache_dir=Path(args.cache_dir))
+        text = json.dumps(payload, indent=2, ensure_ascii=False)
+        if args.json_out:
+            path = Path(args.json_out)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        print(text)
+        return 0
     from kronos_analysis.stack.study import live_signal
 
     payload = live_signal(args.symbol, args.timeframe, Path(args.cache_dir), device=args.device)
@@ -641,6 +696,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_signal(args)
         if args.command == "xstack":
             return cmd_xstack(args)
+        if args.command == "timestral-upgrades":
+            return cmd_timestral_upgrades(args)
     except (ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
