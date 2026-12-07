@@ -141,3 +141,35 @@ def plot_portfolio(payload: dict, series: dict, path: str | Path) -> Path:
     fig.savefig(out, dpi=110)
     plt.close(fig)
     return out
+
+
+def plot_walk_forward(payload: dict, series: dict, path: str | Path) -> Path:
+    days = pd.DatetimeIndex(series["days"])
+    lines = (
+        ("ew_hold", "equal-weight hold", GREY, "-"),
+        ("default", f"fixed rule ({payload['default']['config']})", ORANGE, "-"),
+        ("walk_forward", "walk-forward pick (what you could have had)", BLUE, "-"),
+        ("hindsight", f"hindsight best ({payload['hindsight_best']['config']})", PURPLE, ":"),
+    )
+    names = {"ew_hold": "ew_hold", "default": "default", "walk_forward": "walk_forward", "hindsight": "hindsight_best"}
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5.2))
+    for key, label, color, style in lines:
+        perf = payload[names[key]]["performance"]
+        equity = np.cumprod(1 + np.nan_to_num(series[key]))
+        axes[0].plot(days, equity, color=color, linestyle=style, linewidth=1.2,
+                     label=f"{label}: Sharpe {perf['sharpe']:.2f}, max DD {perf['max_drawdown']:.0%}")
+        axes[1].plot(days, drawdown_curve(series[key]) * 100, color=color, linestyle=style, linewidth=1.0)
+    axes[0].set_yscale("log")
+    axes[0].legend(fontsize=8, loc="upper left")
+    axes[0].set_title("20-coin trend portfolio, parameters re-chosen each quarter on past data only", fontsize=10)
+    axes[1].set_title("Drawdown %", fontsize=10)
+    for ax in axes:
+        ax.grid(alpha=0.25)
+        ax.tick_params(axis="x", labelrotation=30, labelsize=8)
+    fig.suptitle("Walk-forward optimisation, test block 2019-08-18 onward. Not investment advice.", fontsize=11)
+    fig.tight_layout()
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=110)
+    plt.close(fig)
+    return out

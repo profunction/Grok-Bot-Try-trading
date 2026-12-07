@@ -233,6 +233,38 @@ def load_hourly(
     return frame, source
 
 
+def update_hourly(symbol: str, now=None) -> tuple[pd.DataFrame, str]:
+    """Load the cache and append the bars closed since its last row.
+
+    A delisted pair returns nothing new and keeps its old history.
+    """
+    from kronos_analysis.data import BINANCE_HOSTS, _binance_rows, parse_binance_klines
+    from kronos_analysis.timeframes import split_crypto_symbol
+
+    frame, source = load_hourly(symbol)
+    now = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
+    last = frame["timestamps"].iloc[-1]
+    missing = int((now - last) / pd.Timedelta(hours=1)) + 3
+    if missing <= 3:
+        return frame, source
+    base, quote = split_crypto_symbol(symbol)
+    for host in BINANCE_HOSTS:
+        try:
+            rows = _binance_rows(host, f"{base}{quote}", "1h", min(missing, HOURS))
+            fresh = parse_binance_klines(rows, "1h")
+        except Exception:
+            continue
+        merged = (
+            pd.concat([frame, fresh], ignore_index=True)
+            .drop_duplicates("timestamps", keep="last")
+            .sort_values("timestamps")
+            .reset_index(drop=True)
+        )
+        merged.to_csv(CACHE / f"{symbol.replace('/', '_')}_1h_full.csv.gz", index=False)
+        return merged, f"binance:{host.split('//', 1)[1]}"
+    return frame, source
+
+
 # ---------------------------------------------------------------- study
 
 

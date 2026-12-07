@@ -188,8 +188,12 @@ def weights_for_day(panel: Panel, i: int, scheme: str, target_vol: float = TARGE
 # ---------------------------------------------------------------- simulation
 
 
-def simulate(panel: Panel, desired: np.ndarray, rows: np.ndarray, band: float = BAND, cost_bps: float = COST_BPS) -> dict:
-    """Multi-coin long-only book. ``desired[t]`` is the target for day ``rows[t]``."""
+def simulate(panel: Panel, desired: np.ndarray, rows: np.ndarray, band=BAND, cost_bps: float = COST_BPS) -> dict:
+    """Multi-coin long-only book. ``desired[t]`` is the target for day ``rows[t]``.
+
+    ``band`` is one number or one per row.
+    """
+    bands = np.broadcast_to(np.asarray(band, dtype=float), (len(rows),))
     k = len(panel.coins)
     w = np.zeros(k)
     n = len(rows)
@@ -199,7 +203,7 @@ def simulate(panel: Panel, desired: np.ndarray, rows: np.ndarray, band: float = 
     for t, day in enumerate(rows):
         target = desired[t]
         delta = target - w
-        trade = (np.abs(delta) > band) | ((target == 0) & (w > 0))
+        trade = (np.abs(delta) > bands[t]) | ((target == 0) & (w > 0))
         traded = float(np.abs(delta[trade]).sum())
         w = np.where(trade, target, w)
         turnover[t] = traded

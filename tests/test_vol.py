@@ -205,3 +205,42 @@ def test_portfolio_sells_a_coin_at_its_last_close_when_data_stops():
     sim = simulate(panel, desired, np.array([1, 2, 3]), band=0.0, cost_bps=0.0)
     assert sim["returns"][0] == pytest.approx(0.05)
     assert sim["returns"][1] == pytest.approx(0.0)
+
+
+def test_walk_forward_config_weights():
+    from kronos_analysis.vol.optimize import Config, config_weights
+
+    panel = _panel()
+    trend = np.ones_like(panel.trend)
+    trend[:, 1] = 2 / 3
+    trends = {(1, 2, 3): trend}
+    w_all = config_weights(panel, Config((1, 2, 3), "all", "ew", 0.02), trends)
+    assert w_all[3].tolist() == pytest.approx([0.5, 0.0])
+    w_frac = config_weights(panel, Config((1, 2, 3), "fraction", "iv", 0.02), trends)
+    assert w_frac[3].tolist() == pytest.approx([2 / 3, 1 / 3 * 2 / 3])
+
+
+def test_paper_book_trades_once_a_day_and_charges_fees(tmp_path):
+    from kronos_analysis.vol.optimize import Config
+    from kronos_analysis.vol.paper import run_paper
+
+    config = Config((10, 30, 90), "all", "ew", 0.05)
+    plan = {
+        "as_of_day": "2026-12-06",
+        "config": config.label,
+        "coins": {"BTC": {"weight": 0.5, "price": 100.0}, "ETH": {"weight": 0.0, "price": 10.0}},
+        "delisted_or_stale": [],
+    }
+    first = run_paper(tmp_path, 1000.0, config, target_payload=plan, now="2026-12-07T01:00Z")
+    assert first["positions"]["BTC"]["units"] == pytest.approx(5.0)
+    assert first["cash"] == pytest.approx(500.0 - 0.5)
+    plan["coins"]["BTC"]["price"] = 110.0
+    again = run_paper(tmp_path, 1000.0, config, target_payload=plan, now="2026-12-07T05:00Z")
+    assert again["trades"] == [] and not again["rebalanced"]
+    assert again["equity"] == pytest.approx(499.5 + 550.0)
+    plan["as_of_day"] = "2026-12-07"
+    plan["coins"]["BTC"]["weight"] = 0.0
+    out = run_paper(tmp_path, 1000.0, config, target_payload=plan, now="2026-12-08T01:00Z")
+    assert out["positions"] == {}
+    assert out["cash"] == pytest.approx(499.5 + 550.0 - 0.55)
+    assert (tmp_path / "trades.csv").read_text().count("\n") == 3

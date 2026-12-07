@@ -200,6 +200,19 @@ def build_parser() -> argparse.ArgumentParser:
     port.add_argument("--json-out", default="examples/portfolio_study.json")
     port.add_argument("--chart-out", default="examples/portfolio_study.png")
 
+    opt = sub.add_parser("optimize", help="walk-forward parameter choice for the 20-coin trend portfolio")
+    opt.add_argument("--json-out", default="examples/walk_forward.json")
+    opt.add_argument("--chart-out", default="examples/walk_forward.png")
+
+    paper = sub.add_parser("paper", help="paper-trade the trend portfolio (no real orders)")
+    paper.add_argument("--state-dir", default="outputs/paper")
+    paper.add_argument("--capital", type=float, default=10_000.0, help="starting paper capital, first run only")
+    paper.add_argument("--study", default="examples/walk_forward.json",
+                       help="walk-forward result whose live_config is used")
+    paper.add_argument("--force", action="store_true", help="rebalance even if already done today")
+    paper.add_argument("--dry-run", action="store_true", help="show targets and trades without saving")
+    paper.add_argument("--no-update", action="store_true", help="use cached bars only")
+
     risk = sub.add_parser("risk", help="next-day volatility, vol-target weight, stop distance, and size")
     risk.add_argument("--symbol", default="BTC/USDT")
     risk.add_argument("--source", default="auto")
@@ -765,6 +778,70 @@ def cmd_portfolio_study(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_optimize(args: argparse.Namespace) -> int:
+    from kronos_analysis.vol.optimize import run_walk_forward
+    from kronos_analysis.vol.plot import plot_walk_forward
+
+    payload, series = run_walk_forward()
+    json_path = Path(args.json_out)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    chart = plot_walk_forward(payload, series, args.chart_out)
+    print(f"Wrote {json_path}")
+    print(f"Wrote {chart}")
+    for name in ("ew_hold", "default", "walk_forward", "hindsight_best"):
+        perf = payload[name]["performance"]
+        label = payload[name].get("config", "")
+        print(
+            f"  {name:14s} Sharpe {perf['sharpe']:+.2f}  CAGR {perf['cagr']:+.1%}  "
+            f"max DD {perf['max_drawdown']:.0%}  {label}"
+        )
+    print(f"  Live configuration: {payload['live_config']['config']}")
+    return 0
+
+
+def cmd_paper(args: argparse.Namespace) -> int:
+    from kronos_analysis.vol.paper import config_from_study, run_paper
+
+    config = config_from_study(Path(args.study))
+    summary = run_paper(
+        Path(args.state_dir),
+        capital=args.capital,
+        config=config,
+        update=not args.no_update,
+        force=args.force,
+        dry_run=args.dry_run,
+    )
+    price = _format_price
+    print(f"Paper book  {summary['time']}  signals as of end of {summary['as_of_day']} UTC")
+    print(f"  Rule:      {summary['config']}")
+    print(
+        f"  Equity:    {price(summary['equity'])}  ({summary['return_since_start']:+.2%} since start), "
+        f"invested {summary['invested']:.0%}"
+    )
+    if summary["targets"]:
+        print("  Targets:   " + ", ".join(f"{c} {w:.0%}" for c, w in summary["targets"].items()))
+    else:
+        print("  Targets:   all cash (no coin passes the trend rule)")
+    for coin, body in summary["positions"].items():
+        print(f"  Holding:   {coin} {body['units']:.6g} units, {price(body['value'])} ({body['weight']:.0%})")
+    if summary["trades"]:
+        for trade in summary["trades"]:
+            print(
+                f"  Trade:     {trade['side']} {trade['coin']} {trade['units']:.6g} @ {price(trade['price'])} "
+                f"(fee {trade['fee']:.2f})"
+            )
+    elif summary["rebalanced"]:
+        print("  Trades:    none needed")
+    else:
+        print("  Trades:    already rebalanced today; marked to market only")
+    if summary["delisted_or_stale"]:
+        print("  Skipped (no recent data): " + ", ".join(summary["delisted_or_stale"]))
+    print("  " + ("Dry run, nothing saved." if args.dry_run else f"Saved to {args.state_dir}"))
+    print("  Paper trading only. Not investment advice.")
+    return 0
+
+
 def cmd_risk(args: argparse.Namespace) -> int:
     from kronos_analysis.data import fetch_ohlcv
     from kronos_analysis.vol.risk import LIVE_HOURS, risk_readout
@@ -848,6 +925,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_vol_study(args)
         if args.command == "portfolio-study":
             return cmd_portfolio_study(args)
+        if args.command == "optimize":
+            return cmd_optimize(args)
+        if args.command == "paper":
+            return cmd_paper(args)
         if args.command == "risk":
             return cmd_risk(args)
     except (ValueError, RuntimeError) as exc:
