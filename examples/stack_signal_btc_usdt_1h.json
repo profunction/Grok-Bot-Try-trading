@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "symbol": "BTC/USDT",
+  "timeframe": "1h",
+  "origin": "2026-12-07T07:00:00+00:00",
+  "signal": "long",
+  "abstain": false,
+  "confidence": 0.41203156527595797,
+  "confidence_threshold": 0.39355347036891525,
+  "threshold_rule": "median in-sample confidence on finished cached windows; not tuned on a test label",
+  "expected_move": 0.032760994800420246,
+  "predicted_range": {
+    "lower_return": -0.06913630558518906,
+    "upper_return": 0.13465829518602956,
+    "lower_price": 44568.97176307785,
+    "upper_price": 54326.486060539144
+  },
+  "last_close": 47879.16,
+  "per_model": {
+    "kronos-small": {
+      "horizon_close": 46650.5234375,
+      "horizon_return": -0.025661197115822487
+    },
+    "timestral-28m": {
+      "horizon_close": 48125.40625,
+      "horizon_return": 0.005143077906964111
+    },
+    "tirex-2": {
+      "horizon_close": 47735.38671875,
+      "horizon_return": -0.0030028363331772168
+    },
+    "chronos-2": {
+      "horizon_close": 48477.9140625,
+      "horizon_return": 0.01250552562952234
+    },
+    "t0-gamma": {
+      "horizon_close": 48233.35546875,
+      "horizon_return": 0.007397695965217332
+    },
+    "timesfm-3": {
+      "horizon_close": 48012.265625,
+      "horizon_return": 0.002780032586202408
+    },
+    "toto-4m": {
+      "horizon_close": 47950.42578125,
+      "horizon_return": 0.0014884509513115596
+    },
+    "flat": {
+      "horizon_close": 47879.16,
+      "horizon_return": 0.0
+    },
+    "momentum": {
+      "horizon_close": 48912.78003322714,
+      "horizon_return": 0.02158809873078682
+    }
+  },
+  "contributions": {
+    "pred_kronos-small": 0.000278381958429656,
+    "pred_timestral-28m": -0.01639424576561357,
+    "pred_tirex-2": -0.0017000348592930384,
+    "pred_chronos-2": -0.0022346215778179792,
+    "pred_t0-gamma": 0.0011984396028238463,
+    "pred_timesfm-3": 0.00064668827517541,
+    "pred_toto-4m": 0.00014910301100361595,
+    "pred_flat": 0.0,
+    "pred_momentum": 0.00219332257121778,
+    "dispersion": 0.0024656622846363253,
+    "rv24": -0.0018534761974537298,
+    "trend24": 0.0011262907828116008,
+    "volume_change": 0.00023603423280480588,
+    "funding": 0.0015883899198604894,
+    "lag_err_kronos-small": -3.7542029806040185e-05,
+    "lag_err_timestral-28m": 0.0058761949343517994,
+    "lag_err_tirex-2": -0.0048571417478899485,
+    "lag_err_chronos-2": 0.0011844726400895582,
+    "lag_err_t0-gamma": 0.001162295352477206,
+    "lag_err_timesfm-3": -0.013442750647621982,
+    "lag_err_toto-4m": -0.0012539257250569632,
+    "lag_err_flat": 0.0022072930236162803,
+    "lag_err_momentum": 0.002633982852423658,
+    "fear_greed": -0.0006998162783175778,
+    "wiki_change": -6.697083327638118e-07,
+    "open_interest": 0.0005880313234144713,
+    "oi_change": 0.0026420107365952347,
+    "long_short": -0.0007610747082791415,
+    "sent_average": -0.0005091671767073823,
+    "sent_change": 2.116237545047592e-05,
+    "news_n": 0.05146437312195054,
+    "news_spike": 0.013117524486468198,
+    "x_ms_chg": 7.871023762689034e-05,
+    "x_ews_chg": 0.002509100225736808,
+    "x_rob_chg": 0.0004373474443639591,
+    "x_pos_chg": -0.0007432421454415958,
+    "x_ms_z14": -0.011218221994376542,
+    "x_rob_z14": 0.0003451312667125114,
+    "x_n_chg": -0.0
+  },
+  "price_source": "binance:data-api.binance.vision",
+  "funding_source": "binance-vision-um+okx-gapfill",
+  "sentiment_skipped": [
+    {
+      "name": "tiny-llm",
+      "reason": "101 headlines exceeds the CPU limit of 80"
+    }
+  ],
+  "x_sentiment": {
+    "used": true,
+    "file_present": true,
+    "day": "2026-12-06",
+    "features": {
+      "x_ms_chg": -0.09099999999999997,
+      "x_pos_chg": -0.2,
+      "x_ms": 0.191,
+      "x_ms_z14": -1.5749797754140005,
+      "x_rob_chg": -0.051000000000000004,
+      "x_rob": 0.007,
+      "x_ews_chg": -0.091,
+      "x_pos": 0.2,
+      "x_rob_z14": -0.467547533712516,
+      "x_ews": 0.159,
+      "x_n_chg": 0.0
+    }
+  },
+  "glassnode": {
+    "used_in_ridge": false,
+    "date": "2026-12-06",
+    "binance_close": 46428.74,
+    "exchange_balance_change": -23958.112100000028,
+    "exchange_netflow_change": -19976.672,
+    "long_liquidations_change": -189226944.69,
+    "warning": "30-day Glassnode file only. Shown beside the signal, not inside the trained stack."
+  },
+  "disclaimer": "Research output. Not a trading recommendation."
+}
