@@ -157,3 +157,100 @@ def plot_forecast(
     fig.savefig(path, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     return path
+
+
+def plot_model_paths(history: pd.DataFrame, paths: dict[str, np.ndarray], timestamps, path: str | Path, title: str) -> Path:
+    """History close plus one line per model path."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    visible = history.tail(160).reset_index(drop=True)
+    fig, ax = plt.subplots(figsize=(12.2, 6.2), dpi=140)
+    x_hist = np.arange(len(visible))
+    ax.plot(x_hist, visible["close"].to_numpy(dtype=float), color="#37474f", linewidth=1.2, label="history close")
+    x_fut = np.arange(len(visible) - 1, len(visible) - 1 + 1 + len(next(iter(paths.values()))))
+    for name, series in paths.items():
+        series = np.asarray(series, dtype=float)
+        y = np.concatenate([[float(visible["close"].iloc[-1])], series])
+        ax.plot(x_fut[: len(y)], y, linewidth=1.4, label=name)
+    ax.axvline(len(visible) - 0.5, color="#616161", linestyle="--", linewidth=1)
+    ax.set_title(title, loc="left")
+    ax.set_ylabel("close")
+    ax.grid(True, axis="y", color="#e0e0e0")
+    ax.legend(loc="best", fontsize=8, frameon=False, ncol=2)
+    fig.text(0.01, 0.01, DISCLAIMER, fontsize=7, color="#78909c")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig.savefig(path, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return path
+
+
+def plot_comparison_heatmaps(payload: dict, path: str | Path) -> Path:
+    """Horizon skill and direction accuracy for every model and series."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    series = payload["series"]
+    row_labels = [f"{item['symbol']} {item['timeframe']}" for item in series]
+    column_names: list[str] = []
+    for item in series:
+        for name in list(item["models"]) + [f"ensemble:{name}" for name in item["ensemble"]]:
+            if name not in column_names:
+                column_names.append(name)
+    skill = np.full((len(series), len(column_names)), np.nan)
+    accuracy = np.full_like(skill, np.nan)
+    for row, item in enumerate(series):
+        cells = dict(item["models"])
+        cells.update({f"ensemble:{name}": metrics for name, metrics in item["ensemble"].items()})
+        for name, metrics in cells.items():
+            col = column_names.index(name)
+            value = metrics.get("horizon_mae_skill")
+            skill[row, col] = np.nan if value is None else value
+            accuracy[row, col] = metrics.get("horizon_direction_accuracy", np.nan)
+
+    fig, axes = plt.subplots(2, 1, figsize=(max(12, len(column_names) * 0.95), max(6.5, len(row_labels) * 0.7 + 3)))
+    _draw_heatmap(
+        axes[0],
+        skill,
+        row_labels,
+        column_names,
+        "Horizon MAE skill vs last-close flat (above 0 means closer than a flat close)",
+        center=0.0,
+        cmap="RdYlGn",
+        fmt="{:.2f}",
+    )
+    _draw_heatmap(
+        axes[1],
+        accuracy,
+        row_labels,
+        column_names,
+        "Horizon direction accuracy (0.50 is a coin flip; not the same as beating always-up)",
+        center=0.5,
+        cmap="RdYlGn",
+        fmt="{:.0%}",
+        vmin=0.3,
+        vmax=0.7,
+    )
+    fig.suptitle("Walk-forward comparison. Not financial advice.", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(path, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return path
+
+
+def _draw_heatmap(ax, values, row_labels, column_names, title, center, cmap, fmt, vmin=None, vmax=None):
+    finite = values[np.isfinite(values)]
+    if vmin is None:
+        span = float(np.nanmax(np.abs(finite))) if len(finite) else 1.0
+        span = max(span, 0.05)
+        vmin, vmax = center - span, center + span
+    image = ax.imshow(values, cmap=cmap, vmin=vmin, vmax=vmax, aspect="auto")
+    ax.set_xticks(np.arange(len(column_names)))
+    ax.set_xticklabels(column_names, rotation=40, ha="right", fontsize=8)
+    ax.set_yticks(np.arange(len(row_labels)))
+    ax.set_yticklabels(row_labels, fontsize=8)
+    ax.set_title(title, loc="left", fontsize=10)
+    for row in range(values.shape[0]):
+        for col in range(values.shape[1]):
+            value = values[row, col]
+            label = "—" if not np.isfinite(value) else fmt.format(value)
+            ax.text(col, row, label, ha="center", va="center", fontsize=7, color="#212121")
+    ax.figure.colorbar(image, ax=ax, fraction=0.02, pad=0.02)

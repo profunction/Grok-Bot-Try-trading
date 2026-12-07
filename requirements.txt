@@ -7,7 +7,12 @@ torch>=2.1
 numpy>=1.26
 pandas>=2.2
 einops>=0.8
-huggingface_hub>=0.23,<1
+# chronos-forecasting 3 needs Hugging Face Hub 2.x. Kronos still loads from that line.
+huggingface_hub>=0.23
+chronos-forecasting>=1.4
+timesfm>=2.0
+statsmodels>=0.14
+scipy>=1.11
 matplotlib>=3.8
 tqdm>=4.66
 safetensors>=0.4

@@ -105,6 +105,17 @@ def build_parser() -> argparse.ArgumentParser:
     predict.add_argument("--no-chart", action="store_true")
     predict.add_argument("--no-json", action="store_true")
     predict.add_argument("--print-json", action="store_true", help="also print the JSON document")
+    predict.add_argument(
+        "--models",
+        default=None,
+        help="comma-separated models, or all. Default keeps the single Kronos checkpoint from --model",
+    )
+    predict.add_argument(
+        "--val-windows",
+        type=_positive_int,
+        default=24,
+        help="earlier windows used only to fit ensemble weights",
+    )
 
     backtest = sub.add_parser("backtest", help="walk-forward check versus last-close persistence")
     _add_common(backtest)
@@ -127,7 +138,38 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--no-json", action="store_true")
     backtest.add_argument("--print-json", action="store_true")
     backtest.add_argument("--verbose-sampling", action="store_true")
+
+    compare = sub.add_parser("compare", help="walk-forward several models on several markets")
+    compare.add_argument("--symbols", default="BTC/USDT,SOL/USDT")
+    compare.add_argument("--timeframes", default="1h,4h,1d")
+    compare.add_argument("--market", default="auto", choices=["auto", "crypto", "equity"])
+    compare.add_argument("--source", default="auto")
+    compare.add_argument("--models", default="all", help="comma list, or all")
+    compare.add_argument("--lookback", type=_positive_int, default=256)
+    compare.add_argument("--pred-len", type=_positive_int, default=6, dest="pred_len")
+    compare.add_argument("--stride", type=_positive_int, default=6)
+    compare.add_argument("--windows", type=_positive_int, default=120, help="test windows after validation")
+    compare.add_argument("--val-windows", type=_positive_int, default=40, dest="val_windows")
+    compare.add_argument("--device", default="auto")
+    compare.add_argument("--seed", type=int, default=42)
+    compare.add_argument("--temperature", type=float, default=1.0)
+    compare.add_argument("--top-p", type=_probability, default=0.9, dest="top_p")
+    compare.add_argument("--top-k", type=int, default=0, dest="top_k")
+    compare.add_argument("--kronos-samples", type=_positive_int, default=1, dest="kronos_samples")
+    compare.add_argument("--kronos-batch-size", type=_positive_int, default=4, dest="kronos_batch_size")
+    compare.add_argument("--chronos-batch-size", type=_positive_int, default=32, dest="chronos_batch_size")
+    compare.add_argument("--timesfm-batch-size", type=_positive_int, default=8, dest="timesfm_batch_size")
+    compare.add_argument("--fee-bps", type=float, default=8.0, dest="fee_bps")
+    compare.add_argument("--cache-dir", default="outputs/forecast_cache")
+    compare.add_argument("--json-out", default="examples/model_comparison.json")
+    compare.add_argument("--chart-out", default="examples/model_comparison.png")
     return parser
+
+
+def _split_models(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    return [item.strip().lower() for item in value.split(",") if item.strip()]
 
 
 def _format_price(value: float) -> str:
@@ -258,7 +300,72 @@ def _fmt_skill(value) -> str:
     return f"{value:+.3f}"
 
 
+def _print_compare(payload: dict) -> None:
+    print(f"Device: {payload['device']}")
+    print(f"Loaded: {', '.join(payload['loaded_models']) or '(none)'}")
+    if payload["skipped_models"]:
+        print("Skipped:")
+        for item in payload["skipped_models"]:
+            print(f"  {item['name']}: {item['reason']}")
+    if payload["failures"]:
+        print("Failures:")
+        for item in payload["failures"]:
+            print(f"  {item['name']} {item['symbol']} {item['timeframe']}: {item['reason']}")
+    print(
+        f"Direction tests flagged vs 50% (uncorrected, n>=30): "
+        f"{payload['n_distinguishable_from_50pct_uncorrected']} / {payload['n_direction_tests']}"
+    )
+    if payload["any_positive_horizon_skill"]:
+        print("Positive horizon skill vs flat:")
+        for line in payload["any_positive_horizon_skill"]:
+            print(f"  {line}")
+    else:
+        print("No model or ensemble had positive horizon MAE skill versus a flat close.")
+    for series in payload["series"]:
+        print(
+            f"\n{series['symbol']} {series['timeframe']}  "
+            f"test {series['n_test']}  val {series['n_val']}  "
+            f"{series['test_start']} -> {series['test_end']}"
+        )
+        rows = list(series["models"].items())
+        rows += [(f"ensemble:{name}", metrics) for name, metrics in series["ensemble"].items()]
+        print(f"  {'name':22} {'dir':>6} {'skill':>8} {'net':>8} {'gross':>8} {'p50':>8}")
+        for name, metrics in rows:
+            skill = metrics.get("horizon_mae_skill")
+            skill_text = "n/a" if skill is None else f"{skill:+.3f}"
+            p_value = metrics.get("binomial_p_value")
+            p_text = "n/a" if p_value is None else f"{p_value:.3f}"
+            print(
+                f"  {name:22} {metrics['horizon_direction_accuracy']:6.1%} "
+                f"{skill_text:>8} {metrics['cumulative_return_net']:+8.1%} "
+                f"{metrics['cumulative_return_gross']:+8.1%} {p_text:>8}"
+            )
+    print()
+    print("Skill = 1 - model_horizon_MAE / flat_horizon_MAE. Positive means closer than predicting no change.")
+    print("p50 is the two-sided binomial p-value against 50% direction accuracy. It is not multiple-test corrected.")
+    print(DISCLAIMER)
+    print(DISCLAIMER_ZH)
+
+
+def cmd_compare(args) -> int:
+    from kronos_analysis.forecasting.runner import compare_markets
+    from kronos_analysis.plotting import plot_comparison_heatmaps
+
+    args.models = _split_models(args.models)
+    payload = compare_markets(args)
+    json_path = Path(args.json_out)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    chart_path = plot_comparison_heatmaps(payload, args.chart_out)
+    payload_note = f"JSON: {json_path}\nChart: {chart_path}"
+    _print_compare(payload)
+    print(payload_note)
+    return 0
+
+
 def cmd_predict(args) -> int:
+    if getattr(args, "models", None):
+        return cmd_predict_models(args)
     if args.temperature <= 0:
         raise ValueError("temperature must be > 0")
     if args.lower_q >= args.upper_q:
@@ -313,6 +420,60 @@ def cmd_predict(args) -> int:
     if args.print_json:
         public = {key: value for key, value in payload.items() if not key.startswith("_")}
         print(json.dumps(public, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_predict_models(args) -> int:
+    from kronos_analysis.forecasting.runner import forecast_live
+    from kronos_analysis.plotting import plot_model_paths
+
+    if args.temperature <= 0:
+        raise ValueError("temperature must be > 0")
+    args.models = _split_models(args.models)
+    lookback, note = clamp_lookback(args.lookback, 512)
+    if note:
+        print(note, file=sys.stderr)
+    args.lookback = lookback
+    result = forecast_live(args)
+    history = result.pop("history")
+    result.pop("timestamps")
+    paths = result.pop("paths")
+    chart_path, json_path = default_forecast_paths(result["symbol"], result["timeframe"])
+    if args.chart_out:
+        chart_path = Path(args.chart_out)
+    if args.json_out:
+        json_path = Path(args.json_out)
+    if not args.no_json:
+        Path(json_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(json_path).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if not args.no_chart:
+        plot_model_paths(
+            history,
+            paths,
+            None,
+            chart_path,
+            title=f"{result['symbol']} {result['timeframe']} multi-model forecast",
+        )
+    summary = result["ensemble"]["median"]
+    print(f"Symbol:          {result['symbol']}")
+    print(f"Source:          {result['source']}")
+    print(f"As of:           {result['as_of']}")
+    print(f"Last close:      {result['last_close']}")
+    print(f"Models:          {', '.join(result['models'])}")
+    if result["skipped_models"]:
+        for item in result["skipped_models"]:
+            print(f"Skipped:         {item['name']}: {item['reason']}")
+    print(f"Median ensemble: {summary['direction']}  {summary['expected_pct_change']:+.3f}%")
+    print(f"Vote:            {result['ensemble']['vote']['direction']}  {result['ensemble']['vote']['votes']}")
+    weights = result["ensemble"]["weighted"].get("weights")
+    if weights:
+        print("Weights:         " + ", ".join(f"{name}={weight:.2f}" for name, weight in weights.items()))
+    print(f"JSON:            {json_path}")
+    print(f"Chart:           {chart_path}")
+    print(DISCLAIMER)
+    print(DISCLAIMER_ZH)
+    if args.print_json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -379,6 +540,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_predict(args)
         if args.command == "backtest":
             return cmd_backtest(args)
+        if args.command == "compare":
+            return cmd_compare(args)
     except (ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
