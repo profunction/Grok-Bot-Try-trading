@@ -199,7 +199,7 @@ def drawdown_curve(simple_returns: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------- data
 
 
-def fetch_full_history(symbol: str, hours: int = HOURS) -> tuple[pd.DataFrame, str]:
+def fetch_full_history(symbol: str, hours: int = HOURS, min_days: int | None = None) -> tuple[pd.DataFrame, str]:
     """Every closed 1h Binance spot bar up to ``hours``, from the first host that answers."""
     from kronos_analysis.data import BINANCE_HOSTS, _binance_rows, parse_binance_klines
     from kronos_analysis.timeframes import split_crypto_symbol
@@ -210,7 +210,8 @@ def fetch_full_history(symbol: str, hours: int = HOURS) -> tuple[pd.DataFrame, s
         try:
             rows = _binance_rows(host, f"{base}{quote}", "1h", hours)
             frame = parse_binance_klines(rows, "1h")
-            if len(frame) < 24 * (BURN_IN + VALIDATION + 180):
+            need = BURN_IN + VALIDATION + 180 if min_days is None else min_days
+            if len(frame) < 24 * need:
                 raise RuntimeError(f"only {len(frame)} bars")
             return frame, f"binance:{host.split('//', 1)[1]}"
         except Exception as exc:  # try the next mirror
@@ -218,14 +219,16 @@ def fetch_full_history(symbol: str, hours: int = HOURS) -> tuple[pd.DataFrame, s
     raise RuntimeError("; ".join(errors))
 
 
-def load_hourly(symbol: str, refresh: bool = False, hours: int = HOURS) -> tuple[pd.DataFrame, str]:
+def load_hourly(
+    symbol: str, refresh: bool = False, hours: int = HOURS, min_days: int | None = None
+) -> tuple[pd.DataFrame, str]:
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / f"{symbol.replace('/', '_')}_1h_full.csv.gz"
     if path.exists() and not refresh:
         frame = pd.read_csv(path)
         frame["timestamps"] = pd.to_datetime(frame["timestamps"], utc=True)
         return frame, f"cache:{path}"
-    frame, source = fetch_full_history(symbol, hours)
+    frame, source = fetch_full_history(symbol, hours, min_days=min_days)
     frame.to_csv(path, index=False)
     return frame, source
 

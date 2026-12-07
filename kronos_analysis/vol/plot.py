@@ -89,3 +89,55 @@ def plot_vol_study(payload: dict, series: dict, path: str | Path) -> Path:
     fig.savefig(out, dpi=110)
     plt.close(fig)
     return out
+
+
+PORTFOLIO_LINES = (
+    ("btc_hold", "BTC hold", GREY),
+    ("ew_hold", "equal-weight hold", GREEN),
+    ("trend_rp", "trend x inverse vol", PURPLE),
+    ("trend_rp_vt", "trend x inverse vol, 40% vol target", BLUE),
+)
+
+
+def plot_portfolio(payload: dict, series: dict, path: str | Path) -> Path:
+    days = pd.DatetimeIndex(series["days"])
+    fig, axes = plt.subplots(1, 3, figsize=(17, 5.2))
+    strategies = payload["strategies"]
+    ax = axes[0]
+    for key, label, color in PORTFOLIO_LINES:
+        equity = np.cumprod(1 + np.nan_to_num(series[key]))
+        sharpe = strategies[key]["performance"]["sharpe"]
+        ax.plot(days, equity, color=color, linewidth=1.1, label=f"{label} (Sharpe {sharpe:.2f})")
+    ax.set_yscale("log")
+    ax.set_title(f"{len(payload['protocol']['universe'])}-coin 2019 universe, 10 bps costs", fontsize=10)
+    ax.legend(fontsize=8, loc="upper left")
+    ax = axes[1]
+    for key, _, color in PORTFOLIO_LINES:
+        ax.plot(days, drawdown_curve(series[key]) * 100, color=color, linewidth=1.0)
+    ax.set_title("Drawdown %", fontsize=10)
+    ax = axes[2]
+    pooled = payload["pooled_single_coin"]
+    coins = list(pooled["per_coin"])
+    diffs = [pooled["per_coin"][coin]["sharpe_diff"] for coin in coins]
+    order = np.argsort(diffs)
+    ax.barh([coins[i] for i in order], [diffs[i] for i in order],
+            color=[BLUE if diffs[i] > 0 else ORANGE for i in order])
+    ax.axvline(0, color="black", linewidth=0.8)
+    ax.set_title(
+        "Each coin alone: trend Sharpe minus hold Sharpe\n"
+        f"mean {pooled['mean_sharpe_diff']:+.2f}, 95% CI [{pooled['ci95'][0]:+.2f}, {pooled['ci95'][1]:+.2f}], "
+        f"{pooled['coins_better']}/{pooled['coins']} better",
+        fontsize=10,
+    )
+    ax.tick_params(axis="y", labelsize=8)
+    for ax in axes[:2]:
+        ax.tick_params(axis="x", labelrotation=30, labelsize=8)
+        ax.grid(alpha=0.25)
+    axes[2].grid(alpha=0.25, axis="x")
+    fig.suptitle("Trend filter across 20 coins, test block 2019-08-18 onward. Not investment advice.", fontsize=11)
+    fig.tight_layout()
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=110)
+    plt.close(fig)
+    return out

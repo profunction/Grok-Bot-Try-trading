@@ -164,3 +164,44 @@ def test_trend_score_votes_and_does_not_read_the_future():
     changed = close.copy()
     changed[150:] = 1.0
     np.testing.assert_allclose(trend_score(changed, lookbacks=(5, 20))[:150], score[:150], equal_nan=True)
+
+
+def _panel(days=6, coins=("A", "B")):
+    from kronos_analysis.vol.portfolio import Panel
+
+    k = len(coins)
+    index = pd.date_range("2024-01-01", periods=days, freq="D", tz="UTC")
+    return Panel(
+        index,
+        list(coins),
+        np.full((days, k), 100.0),
+        np.zeros((days, k)),
+        np.tile(np.array([0.02, 0.04])[:k], (days, 1)),
+        np.ones((days, k)),
+        np.ones((days, k), dtype=bool),
+        {},
+    )
+
+
+def test_portfolio_weights_are_inverse_vol_and_scaled_by_trend():
+    from kronos_analysis.vol.portfolio import weights_for_day
+
+    panel = _panel()
+    w = weights_for_day(panel, 3, "trend_rp")
+    assert w.tolist() == pytest.approx([2 / 3, 1 / 3])
+    panel.trend[3] = [0.0, 1.0]
+    w = weights_for_day(panel, 3, "trend_rp")
+    assert w.tolist() == pytest.approx([0.0, 1 / 3])
+    assert weights_for_day(panel, 3, "trend_rp_vt").sum() <= 1.0 + 1e-9
+
+
+def test_portfolio_sells_a_coin_at_its_last_close_when_data_stops():
+    from kronos_analysis.vol.portfolio import simulate
+
+    panel = _panel(days=4)
+    panel.ret[1] = [math.log(1.1), 0.0]
+    panel.ret[2] = [np.nan, 0.0]  # A delisted after day 1
+    desired = np.array([[0.5, 0.5], [0.5, 0.5], [0.5, 0.5]])
+    sim = simulate(panel, desired, np.array([1, 2, 3]), band=0.0, cost_bps=0.0)
+    assert sim["returns"][0] == pytest.approx(0.05)
+    assert sim["returns"][1] == pytest.approx(0.0)

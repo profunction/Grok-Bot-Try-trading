@@ -195,6 +195,11 @@ def build_parser() -> argparse.ArgumentParser:
     vol.add_argument("--json-out", default="examples/vol_study.json")
     vol.add_argument("--chart-out", default="examples/vol_study.png")
 
+    port = sub.add_parser("portfolio-study", help="trend + inverse-vol portfolio on the 2019 top-20 coins")
+    port.add_argument("--refresh", action="store_true", help="re-download instead of using .cache/vol")
+    port.add_argument("--json-out", default="examples/portfolio_study.json")
+    port.add_argument("--chart-out", default="examples/portfolio_study.png")
+
     risk = sub.add_parser("risk", help="next-day volatility, vol-target weight, stop distance, and size")
     risk.add_argument("--symbol", default="BTC/USDT")
     risk.add_argument("--source", default="auto")
@@ -735,6 +740,31 @@ def _print_vol_study(payload: dict) -> None:
             )
 
 
+def cmd_portfolio_study(args: argparse.Namespace) -> int:
+    from kronos_analysis.vol.plot import plot_portfolio
+    from kronos_analysis.vol.portfolio import run_portfolio
+
+    payload, series = run_portfolio(refresh=args.refresh)
+    json_path = Path(args.json_out)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    chart = plot_portfolio(payload, series, args.chart_out)
+    print(f"Wrote {json_path}")
+    print(f"Wrote {chart}")
+    for name, body in payload["strategies"].items():
+        perf = body["performance"]
+        print(
+            f"  {name:12s} CAGR {perf['cagr']:+.1%}  Sharpe {perf['sharpe']:+.2f}  "
+            f"max DD {perf['max_drawdown']:.0%}  worst day {perf['worst_day']:.1%}"
+        )
+    pooled = payload["pooled_single_coin"]
+    print(
+        f"  Each coin alone, trend minus hold Sharpe: mean {pooled['mean_sharpe_diff']:+.2f} "
+        f"(p={pooled['p_one_sided']:.2f}), better on {pooled['coins_better']}/{pooled['coins']}"
+    )
+    return 0
+
+
 def cmd_risk(args: argparse.Namespace) -> int:
     from kronos_analysis.data import fetch_ohlcv
     from kronos_analysis.vol.risk import LIVE_HOURS, risk_readout
@@ -816,6 +846,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_timestral_upgrades(args)
         if args.command == "vol-study":
             return cmd_vol_study(args)
+        if args.command == "portfolio-study":
+            return cmd_portfolio_study(args)
         if args.command == "risk":
             return cmd_risk(args)
     except (ValueError, RuntimeError) as exc:
