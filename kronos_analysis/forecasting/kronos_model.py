@@ -28,8 +28,8 @@ class KronosForecaster(Forecaster):
         seed: int = 42,
         batch_size: int = 4,
     ):
-        if size not in {"small", "base", "mini"}:
-            raise ValueError(f"unsupported Kronos size {size}")
+        if size != "small":
+            raise ValueError("only Kronos-small is kept; Kronos-base lost to it on every series")
         self.name = f"kronos-{size}"
         self.sample_count = sample_count
         self.temperature = temperature

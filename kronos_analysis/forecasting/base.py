@@ -73,3 +73,17 @@ def last_close_of(frame: pd.DataFrame) -> float:
     if not np.isfinite(value) or value == 0.0:
         raise ValueError("context close must be finite and non-zero")
     return value
+
+
+def past_covariates(frame: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Volume, plus funding when the candle frame has a forward-filled rate.
+
+    Both stop at the last closed bar. They are not treated as known over the
+    forecast horizon.
+    """
+    covariates = {"volume": frame["volume"].to_numpy(dtype=np.float64)}
+    if "funding_rate" in frame.columns:
+        rate = frame["funding_rate"].to_numpy(dtype=float)
+        if np.isfinite(rate).any():
+            covariates["funding_rate"] = np.nan_to_num(rate, nan=0.0)
+    return covariates

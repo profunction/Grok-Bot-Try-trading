@@ -5,12 +5,18 @@
 #                        pip install -r requirements.txt
 torch>=2.1
 numpy>=1.26
-pandas>=2.2
+# Toto 2.0 currently resolves pandas 2.3. Keep that line so a fresh install does not jump to pandas 3.
+pandas>=2.2,<2.4
+toto-models>=1.0
 einops>=0.8
 # chronos-forecasting 3 needs Hugging Face Hub 2.x. Kronos still loads from that line.
 huggingface_hub>=0.23
-chronos-forecasting>=1.4
-timesfm>=2.0
+chronos-forecasting>=2.0
+tirex-2>=0.5
+tfc-t0[torch]>=0.6.1
+# PyPI timesfm 3.0.2 does not ship the timesfm3 module. This commit does.
+timesfm[torch] @ git+https://github.com/google-research/timesfm.git@918df02c9d366b2145bc5876135fa2131d3ed2a6
+timestral @ git+https://github.com/mistralai/timestral.git@a534bdbd244d64f3d9d743f46c7bf6fc330ed4ff
 statsmodels>=0.14
 scipy>=1.11
 matplotlib>=3.8

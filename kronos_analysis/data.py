@@ -7,6 +7,8 @@ Every frame is UTC, oldest first, and still-forming candles are dropped.
 
 from __future__ import annotations
 
+import io
+import zipfile
 from dataclasses import dataclass
 
 import numpy as np
@@ -598,3 +600,122 @@ def fetch_ohlcv(
             errors.append(f"yfinance: {exc}")
     detail = "\n".join(errors)
     raise RuntimeError(f"could not fetch OHLCV for {symbol} {timeframe}\n{detail}")
+
+
+def _funding_table(raw: pd.DataFrame) -> pd.DataFrame:
+    if "timestamps" in raw.columns and "funding_rate" in raw.columns:
+        out = raw.loc[:, ["timestamps", "funding_rate"]].dropna()
+        return out.sort_values("timestamps").drop_duplicates("timestamps").reset_index(drop=True)
+    if "calc_time" in raw.columns and "last_funding_rate" in raw.columns:
+        stamps = pd.to_datetime(raw["calc_time"].astype("int64"), unit="ms", utc=True)
+        rate = pd.to_numeric(raw["last_funding_rate"], errors="coerce")
+    elif "fundingTime" in raw.columns and "fundingRate" in raw.columns:
+        stamps = pd.to_datetime(raw["fundingTime"].astype("int64"), unit="ms", utc=True)
+        rate = pd.to_numeric(raw["fundingRate"], errors="coerce")
+    else:
+        raise ValueError(f"unrecognized funding columns: {list(raw.columns)}")
+    out = pd.DataFrame({"timestamps": stamps, "funding_rate": rate}).dropna()
+    return out.sort_values("timestamps").drop_duplicates("timestamps").reset_index(drop=True)
+
+
+def _binance_vision_funding(symbol: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    months = pd.period_range(start.tz_convert("UTC").strftime("%Y-%m"), end.tz_convert("UTC").strftime("%Y-%m"), freq="M")
+    frames = []
+    for period in months:
+        stamp = f"{period.year}-{int(period.month):02d}"
+        url = (
+            "https://data.binance.vision/data/futures/um/monthly/fundingRate/"
+            f"{symbol}/{symbol}-fundingRate-{stamp}.zip"
+        )
+        try:
+            response = _SESSION.get(url, timeout=30)
+        except requests.RequestException:
+            continue
+        if response.status_code != 200 or not response.content:
+            continue
+        try:
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                name = archive.namelist()[0]
+                table = pd.read_csv(io.BytesIO(archive.read(name)))
+        except (zipfile.BadZipFile, ValueError, KeyError):
+            continue
+        frames.append(_funding_table(table))
+    if not frames:
+        return pd.DataFrame(columns=["timestamps", "funding_rate"])
+    return _funding_table(pd.concat(frames, ignore_index=True))
+
+
+def _okx_funding(base: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    inst = f"{base}-USDT-SWAP"
+    rows = []
+    after = None
+    start_ms = int(start.timestamp() * 1000)
+    for _page in range(40):
+        params = {"instId": inst, "limit": "100"}
+        if after is not None:
+            params["after"] = str(after)
+        payload = _get_json("https://www.okx.com/api/v5/public/funding-rate-history", params)
+        if str(payload.get("code")) != "0":
+            break
+        batch = payload.get("data") or []
+        if not batch:
+            break
+        rows.extend(batch)
+        oldest = min(int(item["fundingTime"]) for item in batch)
+        after = oldest
+        if oldest <= start_ms:
+            break
+    if not rows:
+        return pd.DataFrame(columns=["timestamps", "funding_rate"])
+    table = pd.DataFrame(
+        {
+            "timestamps": pd.to_datetime([int(item["fundingTime"]) for item in rows], unit="ms", utc=True),
+            "funding_rate": [float(item["fundingRate"]) for item in rows],
+        }
+    )
+    table = table[(table["timestamps"] >= start - pd.Timedelta(days=3)) & (table["timestamps"] <= end + pd.Timedelta(days=1))]
+    return _funding_table(table)
+
+
+def fetch_perpetual_funding(base: str, start, end) -> tuple[pd.DataFrame, str]:
+    """Binance USDT-M funding from the public archive, with OKX filling gaps.
+
+    The live Binance futures API is geo-blocked in some regions. The monthly
+    files on data.binance.vision are the same Binance perpetual rates.
+    """
+    start = pd.Timestamp(start)
+    end = pd.Timestamp(end)
+    if start.tzinfo is None:
+        start = start.tz_localize("UTC")
+    else:
+        start = start.tz_convert("UTC")
+    if end.tzinfo is None:
+        end = end.tz_localize("UTC")
+    else:
+        end = end.tz_convert("UTC")
+    symbol = f"{base.upper()}USDT"
+    binance = _binance_vision_funding(symbol, start - pd.Timedelta(days=10), end)
+    try:
+        okx = _okx_funding(base.upper(), start - pd.Timedelta(days=10), end)
+    except Exception:
+        okx = pd.DataFrame(columns=["timestamps", "funding_rate"])
+    if len(binance) == 0 and len(okx) == 0:
+        return binance, "unavailable"
+    if len(binance) == 0:
+        return okx, "okx-usdt-swap"
+    if len(okx) == 0:
+        return binance, "binance-vision-um"
+    combined = pd.concat([binance, okx], ignore_index=True)
+    combined = combined.sort_values("timestamps").drop_duplicates("timestamps", keep="first")
+    return combined.reset_index(drop=True), "binance-vision-um+okx-gapfill"
+
+
+def attach_funding(frame: pd.DataFrame, funding: pd.DataFrame) -> pd.DataFrame:
+    """Forward-fill the latest funding print onto each candle open. Past-only."""
+    out = frame.sort_values("timestamps").reset_index(drop=True)
+    if funding is None or len(funding) == 0:
+        out["funding_rate"] = np.nan
+        return out
+    rates = funding.sort_values("timestamps")
+    merged = pd.merge_asof(out, rates, on="timestamps", direction="backward")
+    return merged

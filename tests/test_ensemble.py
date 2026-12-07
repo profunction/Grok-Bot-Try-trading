@@ -1,7 +1,8 @@
 import numpy as np
+import pandas as pd
 import pytest
 
-from kronos_analysis.forecasting.classical import flat_path, mean_reversion_path, momentum_path
+from kronos_analysis.forecasting.classical import flat_path, momentum_path
 from kronos_analysis.forecasting.ensemble import (
     combine_paths,
     fit_simplex_weights,
@@ -13,20 +14,24 @@ from kronos_analysis.forecasting.runner import max_windows
 from kronos_analysis.timeframes import walk_forward_slices
 
 
-def test_model_aliases_and_moirai_is_reported_not_faked():
-    assert expand_model_names(["kronos", "chronos"]) == ["kronos-small", "chronos-bolt-small"]
-    assert "kronos-base" in expand_model_names(["all"])
-    assert "timesfm" in expand_model_names(None)
-    with pytest.raises(RuntimeError, match="uni2ts"):
+def test_model_aliases_keep_the_current_set():
+    assert expand_model_names(["kronos", "chronos", "timesfm"]) == [
+        "kronos-small",
+        "chronos-2",
+        "timesfm-3",
+    ]
+    names = expand_model_names(["all"])
+    assert "kronos-base" not in names
+    assert "moirai" not in names
+    assert "chronos-2-cov" in names
+    assert "flat" in names
+    with pytest.raises(ValueError):
         load_forecaster("moirai", "cpu")
 
 
-def test_momentum_and_mean_reversion_directions():
+def test_momentum_continues_a_rise():
     rising = np.linspace(100, 130, 40)
     assert momentum_path(rising, 4)[-1] > rising[-1]
-    # A spike above a lower mean should be pulled back down.
-    spiked = np.concatenate([np.full(30, 100.0), np.array([140.0])])
-    assert mean_reversion_path(spiked, 4)[-1] < spiked[-1]
     assert np.allclose(flat_path(rising, 3), rising[-1])
 
 
@@ -89,6 +94,32 @@ def test_direction_test_and_trading_fees():
     assert signed["path_mae"] is None
 
 
+def test_funding_is_forward_filled_and_not_leaked_from_the_future():
+    from kronos_analysis.data import attach_funding
+
+    candles = pd.DataFrame(
+        {
+            "timestamps": pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"], utc=True),
+            "open": [1, 1, 1],
+            "high": [1, 1, 1],
+            "low": [1, 1, 1],
+            "close": [1, 1, 1],
+            "volume": [10, 11, 12],
+            "amount": [10, 11, 12],
+        }
+    )
+    funding = pd.DataFrame(
+        {
+            "timestamps": pd.to_datetime(["2026-01-01 12:00", "2026-01-03 00:00"], utc=True),
+            "funding_rate": [0.01, 0.02],
+        }
+    )
+    merged = attach_funding(candles, funding)
+    assert pd.isna(merged.loc[0, "funding_rate"])
+    assert merged.loc[1, "funding_rate"] == pytest.approx(0.01)
+    assert merged.loc[2, "funding_rate"] == pytest.approx(0.02)
+
+
 def test_compare_parser_defaults():
     from kronos_analysis.cli import build_parser
 
@@ -98,4 +129,4 @@ def test_compare_parser_defaults():
     assert args.windows == 120
     assert args.val_windows == 40
     assert args.models == "all"
-    assert "kronos-base" in expand_model_names(["all"])
+    assert "chronos-2" in expand_model_names(["all"])

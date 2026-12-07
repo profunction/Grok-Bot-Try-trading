@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from kronos_analysis.data import fetch_ohlcv
+from kronos_analysis.data import attach_funding, fetch_ohlcv, fetch_perpetual_funding
 from kronos_analysis.engine import resolve_device, set_seed
 from kronos_analysis.forecasting.base import Forecaster
 from kronos_analysis.forecasting.ensemble import (
@@ -89,7 +89,7 @@ def _load_cached(path: Path, ends: list[str]) -> np.ndarray | None:
 def _save_cache(path: Path, pred: np.ndarray, ends: list[str]) -> None:
     np.savez_compressed(
         path,
-        pred=np.asarray(pred, dtype=np.float32),
+        pred=np.asarray(pred, dtype=np.float64),
         context_end=np.asarray(ends),
     )
 
@@ -155,6 +155,15 @@ def compare_markets(args) -> dict:
                 print(f"  skip series {symbol} {timeframe}: {exc}", flush=True)
                 continue
             frame = fetched.frame.reset_index(drop=True)
+            base = symbol.split("/")[0]
+            try:
+                funding, funding_source = fetch_perpetual_funding(
+                    base, frame["timestamps"].iloc[0], frame["timestamps"].iloc[-1]
+                )
+            except Exception as exc:
+                funding = None
+                funding_source = f"unavailable: {exc}"
+            frame = attach_funding(frame, funding if funding is not None else frame.iloc[0:0])
             slices, n_val, n_test = _series_plan(
                 frame, args.lookback, args.pred_len, args.stride, args.val_windows, args.windows
             )
@@ -164,6 +173,7 @@ def compare_markets(args) -> dict:
                     "symbol": symbol,
                     "timeframe": fetched.timeframe,
                     "source": fetched.source,
+                    "funding_source": funding_source,
                     "n_bars": int(len(frame)),
                     "slices": slices,
                     "n_val": n_val,
@@ -264,7 +274,7 @@ def compare_markets(args) -> dict:
                 if metrics.get("distinguishable_from_50pct"):
                     n_flagged += 1
             skill = metrics.get("horizon_mae_skill")
-            if skill is not None and skill > 0:
+            if skill is not None and skill > 1e-4:
                 positive_skill.append(f"{series['symbol']} {series['timeframe']} {name} {skill:+.3f}")
 
     payload = {
@@ -348,6 +358,7 @@ def _score_series(plan: dict, model_preds: dict[str, np.ndarray], fee_bps: float
         "symbol": plan["symbol"],
         "timeframe": plan["timeframe"],
         "source": plan["source"],
+        "funding_source": plan["funding_source"],
         "n_bars": plan["n_bars"],
         "n_val": n_val,
         "n_test": plan["n_test"],

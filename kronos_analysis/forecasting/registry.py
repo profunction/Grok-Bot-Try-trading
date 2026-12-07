@@ -6,31 +6,34 @@ from kronos_analysis.forecasting.base import Forecaster
 
 MODEL_NAMES = (
     "kronos-small",
-    "kronos-base",
-    "chronos-bolt-small",
-    "chronos-bolt-base",
-    "timesfm",
-    "moirai",
     "flat",
     "momentum",
-    "meanrev",
     "ets",
+    "chronos-2",
+    "chronos-2-cov",
+    "tirex-2",
+    "tirex-2-cov",
+    "t0-gamma",
+    "t0-gamma-cov",
+    "timestral-28m",
+    "timestral-28m-cov",
+    "timesfm-3",
+    "timesfm-3-cov",
+    "toto-4m",
 )
 
 ALIASES = {
     "kronos": "kronos-small",
-    "chronos": "chronos-bolt-small",
-    "chronos-bolt": "chronos-bolt-small",
+    "chronos": "chronos-2",
+    "tirex": "tirex-2",
+    "t0": "t0-gamma",
+    "timestral": "timestral-28m",
+    "timesfm": "timesfm-3",
+    "toto": "toto-4m",
 }
 
 # Flat is the baseline the other forecasts are scored against, not an ensemble member.
 ENSEMBLE_EXCLUDED = frozenset({"flat"})
-
-MOIRAI_SKIP_REASON = (
-    "uni2ts (Moirai) was not installed. The current release requires torch<2.5 and "
-    "pulls a CUDA wheel, which would replace the CPU PyTorch this project uses and "
-    "break Chronos-Bolt (it needs torch>=2.7). No Moirai numbers were produced."
-)
 
 
 def expand_model_names(requested: list[str] | None) -> list[str]:
@@ -49,16 +52,15 @@ def expand_model_names(requested: list[str] | None) -> list[str]:
 
 def load_forecaster(name: str, device: str, **options) -> Forecaster:
     """Construct one model. Raises if it cannot be loaded; callers record the skip."""
-    if name in {"flat", "momentum", "meanrev", "ets"}:
+    if name in {"flat", "momentum", "ets"}:
         from kronos_analysis.forecasting.classical import ClassicalForecaster
 
         return ClassicalForecaster(name)
-    if name in {"kronos-small", "kronos-base", "kronos-mini"}:
+    if name == "kronos-small":
         from kronos_analysis.forecasting.kronos_model import KronosForecaster
 
-        size = name.split("-", 1)[1]
         return KronosForecaster(
-            size,
+            "small",
             device,
             sample_count=int(options.get("kronos_samples", 1)),
             temperature=float(options.get("temperature", 1.0)),
@@ -67,32 +69,32 @@ def load_forecaster(name: str, device: str, **options) -> Forecaster:
             seed=int(options.get("seed", 42)),
             batch_size=int(options.get("kronos_batch_size", 4)),
         )
-    if name in {"chronos-bolt-small", "chronos-bolt-base"}:
-        from kronos_analysis.forecasting.chronos_model import ChronosBoltForecaster
+    if name in {"chronos-2", "chronos-2-cov"}:
+        from kronos_analysis.forecasting.chronos_model import Chronos2Forecaster
 
-        size = "small" if name.endswith("small") else "base"
-        return ChronosBoltForecaster(
-            f"amazon/chronos-bolt-{size}",
-            name,
+        return Chronos2Forecaster(
             device,
+            use_covariates=name.endswith("-cov"),
             batch_size=int(options.get("chronos_batch_size", 32)),
         )
-    if name == "timesfm":
-        from kronos_analysis.forecasting.timesfm_model import TimesFMForecaster
+    if name in {"tirex-2", "tirex-2-cov"}:
+        from kronos_analysis.forecasting.tirex_model import TiRexForecaster
 
-        return TimesFMForecaster(
-            device,
-            max_context=int(options.get("timesfm_context", 512)),
-            max_horizon=int(options.get("timesfm_horizon", 64)),
-            batch_size=int(options.get("timesfm_batch_size", 8)),
-        )
-    if name == "moirai":
-        try:
-            import uni2ts  # noqa: F401
-        except ImportError as exc:
-            raise RuntimeError(MOIRAI_SKIP_REASON) from exc
-        raise RuntimeError(
-            "uni2ts imported, but this project does not ship a Moirai runner because "
-            "the supported uni2ts release conflicts with the CPU torch/Chronos stack."
-        )
+        return TiRexForecaster(device, use_covariates=name.endswith("-cov"))
+    if name in {"t0-gamma", "t0-gamma-cov"}:
+        from kronos_analysis.forecasting.t0_model import T0ForecasterModel
+
+        return T0ForecasterModel(device, use_covariates=name.endswith("-cov"))
+    if name in {"timestral-28m", "timestral-28m-cov"}:
+        from kronos_analysis.forecasting.timestral_model import TimestralForecasterModel
+
+        return TimestralForecasterModel(device, use_covariates=name.endswith("-cov"))
+    if name in {"timesfm-3", "timesfm-3-cov"}:
+        from kronos_analysis.forecasting.timesfm_model import TimesFM3Model
+
+        return TimesFM3Model(device, use_covariates=name.endswith("-cov"))
+    if name == "toto-4m":
+        from kronos_analysis.forecasting.toto_model import TotoForecaster
+
+        return TotoForecaster(device)
     raise ValueError(f"unknown model {name}")

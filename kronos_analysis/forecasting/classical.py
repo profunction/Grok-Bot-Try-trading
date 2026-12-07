@@ -1,9 +1,9 @@
 """Cheap baselines that do not download weights.
 
 ``flat`` is last-close persistence. ``momentum`` repeats the recent average
-return. ``meanrev`` walks from the last close toward a trailing mean.
-``ets`` is Holt's linear exponential smoothing, refit on each context window
-only (the future of that window is not in the fit).
+return. ``ets`` is Holt's linear exponential smoothing, refit on each context
+window only (the future of that window is not in the fit). Mean-reversion was
+removed after it lost to the flat close on every series in the first study.
 """
 
 from __future__ import annotations
@@ -29,14 +29,6 @@ def momentum_path(close: np.ndarray, pred_len: int, look: int = 24) -> np.ndarra
         level = level * (1.0 + drift)
         path[i] = level
     return path
-
-
-def mean_reversion_path(close: np.ndarray, pred_len: int, look: int = 48) -> np.ndarray:
-    window = min(look, len(close))
-    anchor = float(np.mean(close[-window:]))
-    last = float(close[-1])
-    fractions = np.linspace(1.0 / pred_len, 1.0, pred_len)
-    return last + (anchor - last) * fractions
 
 
 def flat_path(close: np.ndarray, pred_len: int) -> np.ndarray:
@@ -68,7 +60,7 @@ def ets_path(close: np.ndarray, pred_len: int) -> np.ndarray:
 
 class ClassicalForecaster(Forecaster):
     def __init__(self, name: str):
-        if name not in {"flat", "momentum", "meanrev", "ets"}:
+        if name not in {"flat", "momentum", "ets"}:
             raise ValueError(f"unknown classical model {name}")
         self.name = name
         self.batch_size = 10_000
@@ -83,8 +75,6 @@ class ClassicalForecaster(Forecaster):
                 path = flat_path(close, pred_len)
             elif self.name == "momentum":
                 path = momentum_path(close, pred_len)
-            elif self.name == "meanrev":
-                path = mean_reversion_path(close, pred_len)
             else:
                 path = ets_path(close, pred_len)
             forecasts.append(CloseForecast(self.name, path))
