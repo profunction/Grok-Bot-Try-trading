@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "symbol": "BTC/USDT",
+  "source": "binance:data-api.binance.vision",
+  "as_of_day": "2026-12-06",
+  "forecast_for_day": "2026-12-07",
+  "last_close": 46428.74,
+  "model": "har",
+  "next_day_vol_pct": 5.100916334504951,
+  "next_day_ann_vol": 0.9745286973630427,
+  "next_7d_ann_vol": 0.7809093863886458,
+  "vol_percentile_vs_history": 97.2565157750343,
+  "regime": "high",
+  "range_80": [
+    43490.72908488977,
+    49565.22788523547
+  ],
+  "target_ann_vol": 0.35081858793129633,
+  "vol_target_weight": 0.35998794995013406,
+  "cap": 1.0,
+  "stop": {
+    "sd_multiple": 2.0,
+    "distance_pct": 10.740376658760864,
+    "long_stop": 41925.75589937452,
+    "short_stop": 51415.361553916766
+  },
+  "all_models_ann_vol": {
+    "h1": {
+      "naive": 0.9842320958883274,
+      "roll30": 0.7747146772235814,
+      "ewma": 0.977867481327887,
+      "garch": 1.138419317946431,
+      "har": 0.9745286973630427,
+      "shar": 0.9098305977821542,
+      "combo": 1.0121752881983697
+    },
+    "h7": {
+      "naive": 0.9842320958883274,
+      "roll30": 0.7747146772235814,
+      "ewma": 0.977867481327887,
+      "garch": 0.9269215214340562,
+      "har": 0.7809093863886458,
+      "shar": 0.7303902090408861,
+      "combo": 0.8170011901481143
+    }
+  },
+  "disclaimer": "Not investment advice. This sizes risk; it says nothing about direction.",
+  "size": {
+    "equity": 10000.0,
+    "risk_pct": 1.0,
+    "units": 0.022207495688494578,
+    "notional": 1031.0660433722358,
+    "binding": "risk",
+    "loss_at_stop": 100.0
+  }
+}

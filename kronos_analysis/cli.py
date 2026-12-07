@@ -188,6 +188,26 @@ def build_parser() -> argparse.ArgumentParser:
     signal.add_argument("--forecaster", default="stack", choices=["stack", "timestral"])
     signal.add_argument("--variant", default="adopted", help="timestral variant, or adopted")
     signal.add_argument("--study", default="examples/timestral_upgrades.json")
+
+    vol = sub.add_parser("vol-study", help="walk-forward volatility forecasts and vol-targeted sizing")
+    vol.add_argument("--symbols", default="BTC/USDT,ETH/USDT,SOL/USDT")
+    vol.add_argument("--refresh", action="store_true", help="re-download instead of using .cache/vol")
+    vol.add_argument("--json-out", default="examples/vol_study.json")
+    vol.add_argument("--chart-out", default="examples/vol_study.png")
+
+    risk = sub.add_parser("risk", help="next-day volatility, vol-target weight, stop distance, and size")
+    risk.add_argument("--symbol", default="BTC/USDT")
+    risk.add_argument("--source", default="auto")
+    risk.add_argument("--model", default="har", help="naive, roll30, ewma, garch, har, shar, combo")
+    risk.add_argument("--target-vol", type=float, default=None, dest="target_vol",
+                      help="annualized, e.g. 0.4. Default: median of the symbol's past daily RV")
+    risk.add_argument("--stop-sd", type=float, default=2.0, dest="stop_sd", help="stop distance in next-day SDs")
+    risk.add_argument("--cap", type=float, default=1.0, help="largest weight; 1.0 means no leverage")
+    risk.add_argument("--equity", type=float, default=None, help="account size, for a position size")
+    risk.add_argument("--risk-pct", type=float, default=None, dest="risk_pct",
+                      help="percent of equity lost if the stop is hit, e.g. 1")
+    risk.add_argument("--json-out", default=None)
+    risk.add_argument("--print-json", action="store_true")
     return parser
 
 
@@ -680,6 +700,101 @@ def _print_stack(payload: dict) -> None:
         print(f"  {item['symbol']} {item['timeframe']}: {rendered}")
 
 
+def cmd_vol_study(args: argparse.Namespace) -> int:
+    from kronos_analysis.vol.plot import plot_vol_study
+    from kronos_analysis.vol.study import run_study
+
+    symbols = [item.strip() for item in args.symbols.split(",") if item.strip()]
+    payload, series = run_study(symbols, refresh=args.refresh)
+    json_path = Path(args.json_out)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    chart = plot_vol_study(payload, series, args.chart_out)
+    print(f"Wrote {json_path}")
+    print(f"Wrote {chart}")
+    _print_vol_study(payload)
+    return 0
+
+
+def _print_vol_study(payload: dict) -> None:
+    for symbol, result in payload["results"].items():
+        chosen = result["chosen_model"]
+        test = result["forecast_scores"]["h1"]["test"]["models"]
+        dm = test[chosen]["dm_qlike_vs_roll30"] or {}
+        strat = result["sizing"][chosen]["performance"]
+        hold = result["buy_hold"]
+        sharpe = result["sharpe_vs_buy_hold"]
+        p_value = dm.get("p")
+        p_text = f"{p_value:.2g}" if p_value is not None else "n/a"
+        print(f"{symbol} test {result['test_days'][0]} .. {result['test_days'][1]}, model {chosen}")
+        print(f"  next-day QLIKE vs roll30: {test[chosen]['qlike_skill_vs_roll30']:+.1%} (DM p={p_text})")
+        print(
+            f"  max drawdown: hold {hold['max_drawdown']:.1%}, vol target {strat['max_drawdown']:.1%}; "
+            f"worst day: hold {hold['worst_day']:.1%}, vol target {strat['worst_day']:.1%}"
+        )
+        print(
+            f"  Sharpe: hold {hold['sharpe']:+.2f}, vol target {strat['sharpe']:+.2f}, "
+            f"diff 95% CI [{sharpe['ci95'][0]:+.2f}, {sharpe['ci95'][1]:+.2f}]"
+        )
+
+
+def cmd_risk(args: argparse.Namespace) -> int:
+    from kronos_analysis.data import fetch_ohlcv
+    from kronos_analysis.vol.risk import LIVE_HOURS, risk_readout
+
+    if (args.equity is None) != (args.risk_pct is None):
+        raise ValueError("--equity and --risk-pct go together")
+    fetched = fetch_ohlcv(args.symbol, "1h", LIVE_HOURS, source=args.source)
+    payload = risk_readout(
+        fetched.frame,
+        args.symbol,
+        fetched.source,
+        model=args.model,
+        target_vol=args.target_vol,
+        stop_sd=args.stop_sd,
+        cap=args.cap,
+        equity=args.equity,
+        risk_pct=args.risk_pct,
+    )
+    _print_risk(payload)
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    if args.json_out:
+        path = Path(args.json_out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"Wrote {path}")
+    if args.print_json:
+        print(text)
+    return 0
+
+
+def _print_risk(payload: dict) -> None:
+    price = _format_price
+    stop = payload["stop"]
+    print(f"{payload['symbol']}  as of end of {payload['as_of_day']} UTC  ({payload['source']})")
+    print(f"  Last close:        {price(payload['last_close'])}")
+    print(
+        f"  Next-day vol:      {payload['next_day_vol_pct']:.2f}%  "
+        f"({payload['next_day_ann_vol']:.0%} annualized, {payload['model']})"
+    )
+    print(f"  Next 7 days:       {payload['next_7d_ann_vol']:.0%} annualized")
+    print(f"  Regime:            {payload['regime']} ({payload['vol_percentile_vs_history']:.0f}th percentile)")
+    low, high = payload["range_80"]
+    print(f"  80% range:         {price(low)} - {price(high)}")
+    print(f"  Vol-target weight: {payload['vol_target_weight']:.2f}  (target {payload['target_ann_vol']:.0%}, cap {payload['cap']:g})")
+    print(
+        f"  Stop ({stop['sd_multiple']:g} SD):       {stop['distance_pct']:.2f}%  "
+        f"long {price(stop['long_stop'])} / short {price(stop['short_stop'])}"
+    )
+    size = payload.get("size")
+    if size:
+        print(
+            f"  Size:              {size['units']:.6g} units, notional {price(size['notional'])}, "
+            f"loss at stop {price(size['loss_at_stop'])} (limited by {size['binding']})"
+        )
+    print("  Sizes risk only. It says nothing about direction. Not investment advice.")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -698,6 +813,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_xstack(args)
         if args.command == "timestral-upgrades":
             return cmd_timestral_upgrades(args)
+        if args.command == "vol-study":
+            return cmd_vol_study(args)
+        if args.command == "risk":
+            return cmd_risk(args)
     except (ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
