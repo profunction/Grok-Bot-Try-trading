@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "symbol": "BTC/USDT",
+  "timeframe": "1h",
+  "origin": "2026-12-07T04:00:00+00:00",
+  "signal": "no-trade",
+  "abstain": true,
+  "confidence": 0.119484348962101,
+  "confidence_threshold": 0.333959083487424,
+  "threshold_rule": "median in-sample confidence on finished cached windows; not tuned on a test label",
+  "expected_move": 0.010280823816476006,
+  "predicted_range": {
+    "lower_return": -0.09998806053148257,
+    "upper_return": 0.12054970816443458,
+    "lower_price": 42766.05633023283,
+    "upper_price": 53245.395798288155
+  },
+  "last_close": 47517.21,
+  "per_model": {
+    "kronos-small": {
+      "horizon_close": 47104.421875,
+      "horizon_return": -0.008687128831848523
+    },
+    "timestral-28m": {
+      "horizon_close": 47735.3203125,
+      "horizon_return": 0.0045901329749789
+    },
+    "tirex-2": {
+      "horizon_close": 47409.3125,
+      "horizon_return": -0.0022707036040204853
+    },
+    "chronos-2": {
+      "horizon_close": 47828.55859375,
+      "horizon_return": 0.006552333223057483
+    },
+    "t0-gamma": {
+      "horizon_close": 47667.51171875,
+      "horizon_return": 0.003163100669210106
+    },
+    "timesfm-3": {
+      "horizon_close": 47535.59375,
+      "horizon_return": 0.0003868861408320434
+    },
+    "toto-4m": {
+      "horizon_close": 47787.28125,
+      "horizon_return": 0.0056836512497262515
+    },
+    "flat": {
+      "horizon_close": 47517.21,
+      "horizon_return": 0.0
+    },
+    "momentum": {
+      "horizon_close": 48444.642348275636,
+      "horizon_return": 0.01951781992830881
+    }
+  },
+  "contributions": {
+    "pred_kronos-small": 0.0008483075320337573,
+    "pred_timestral-28m": -0.015092143710902742,
+    "pred_tirex-2": -0.000995343759648836,
+    "pred_chronos-2": -0.0010690094826224282,
+    "pred_t0-gamma": 0.0004262095562516161,
+    "pred_timesfm-3": 5.612728440130083e-05,
+    "pred_toto-4m": 0.0012286545607780983,
+    "pred_flat": 0.0,
+    "pred_momentum": 0.002105669885777546,
+    "dispersion": 0.00043098994316369987,
+    "rv24": -0.0009375979819175353,
+    "trend24": 0.0014672538174527211,
+    "volume_change": 4.674217759123486e-05,
+    "funding": 0.0012346241374502497,
+    "lag_err_kronos-small": -0.00024515427728631894,
+    "lag_err_timestral-28m": 0.006465569951452857,
+    "lag_err_tirex-2": -0.003939573910698326,
+    "lag_err_chronos-2": 0.0013020563266327844,
+    "lag_err_t0-gamma": 0.0002872004652212023,
+    "lag_err_timesfm-3": -0.012448002558908839,
+    "lag_err_toto-4m": -0.0009309267219080577,
+    "lag_err_flat": 0.0031913112889589094,
+    "lag_err_momentum": 0.0029731914450624,
+    "fear_greed": -0.0006671531320274189,
+    "wiki_change": -0.0005467075947261495,
+    "open_interest": 0.002189671284439763,
+    "oi_change": 0.0009723575705211111,
+    "long_short": 0.0002540113208445053,
+    "sent_average": -0.00041025012218705027,
+    "sent_change": 8.15945562915452e-05,
+    "news_n": 0.01820787487495768,
+    "news_spike": 0.00946875960166143
+  },
+  "price_source": "binance:data-api.binance.vision",
+  "funding_source": "binance-vision-um+okx-gapfill",
+  "sentiment_skipped": [
+    {
+      "name": "tiny-llm",
+      "reason": "101 headlines exceeds the CPU limit of 80"
+    }
+  ],
+  "disclaimer": "Research output. Not a trading recommendation."
+}

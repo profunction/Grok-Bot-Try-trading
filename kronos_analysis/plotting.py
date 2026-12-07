@@ -236,6 +236,59 @@ def plot_comparison_heatmaps(payload: dict, path: str | Path) -> Path:
     return path
 
 
+def plot_stack_report(payload: dict, path: str | Path) -> Path:
+    """Skill of the stack versus the two benchmarks, and the coverage curve."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    series = payload["series"]
+    labels = [f"{item['symbol']} {item['timeframe']}" for item in series]
+    names = ["timestral-28m", "simple_mean", "stack price", "stack news"]
+    skill = np.full((len(series), len(names)), np.nan)
+    for row, item in enumerate(series):
+        skill[row, 0] = _skill(item["references"]["timestral-28m"]["test"])
+        skill[row, 1] = _skill(item["references"]["simple_mean"]["test"])
+        skill[row, 2] = _skill(item["stacks"]["price"]["test"])
+        skill[row, 3] = _skill(item["stacks"]["news"]["test"])
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 5.2))
+    _draw_heatmap(
+        axes[0],
+        skill,
+        labels,
+        names,
+        "Test horizon skill vs flat (above 0 is closer than last close)",
+        center=0.0,
+        cmap="RdYlGn",
+        fmt="{:.3f}",
+    )
+    for item in series:
+        curve = item["stacks"]["news"]["test"]["coverage_curve"]
+        axes[1].plot(
+            [row["fraction"] for row in curve],
+            [row["horizon_direction_accuracy"] for row in curve],
+            marker="o",
+            label=f"{item['symbol']} {item['timeframe']}",
+        )
+    axes[1].axhline(0.5, color="#78909c", linestyle="--", linewidth=1)
+    axes[1].axhline(0.8, color="#c62828", linestyle=":", linewidth=1)
+    axes[1].set_xlabel("most confident fraction")
+    axes[1].set_ylabel("direction accuracy")
+    axes[1].set_title("News stack, test set. Dotted line is 80%.")
+    axes[1].set_ylim(0.2, 0.9)
+    axes[1].legend(fontsize=7, frameon=False)
+    axes[1].grid(True, color="#eeeeee")
+    fig.suptitle("Stacked ridge. Not financial advice.", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(path, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return path
+
+
+def _skill(block: dict):
+    value = block["scores"]["horizon_mae_skill"]
+    return np.nan if value is None else value
+
+
 def _draw_heatmap(ax, values, row_labels, column_names, title, center, cmap, fmt, vmin=None, vmax=None):
     finite = values[np.isfinite(values)]
     if vmin is None:

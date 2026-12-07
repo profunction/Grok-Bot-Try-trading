@@ -163,6 +163,18 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--cache-dir", default="outputs/forecast_cache")
     compare.add_argument("--json-out", default="examples/model_comparison.json")
     compare.add_argument("--chart-out", default="examples/model_comparison.png")
+
+    stack = sub.add_parser("stack", help="ridge stack with a news ablation on the cached forecasts")
+    stack.add_argument("--cache-dir", default="outputs/forecast_cache")
+    stack.add_argument("--json-out", default="examples/stack_comparison.json")
+    stack.add_argument("--chart-out", default="examples/stack_comparison.png")
+
+    signal = sub.add_parser("signal", help="latest combined signal, with news if a source responds")
+    signal.add_argument("--symbol", default="BTC/USDT")
+    signal.add_argument("--timeframe", default="1h")
+    signal.add_argument("--cache-dir", default="outputs/forecast_cache")
+    signal.add_argument("--device", default="cpu")
+    signal.add_argument("--json-out", default=None)
     return parser
 
 
@@ -532,6 +544,47 @@ def cmd_backtest(args) -> int:
     return 0
 
 
+def cmd_stack(args: argparse.Namespace) -> int:
+    from kronos_analysis.plotting import plot_stack_report
+    from kronos_analysis.stack.study import run_stack_study
+
+    payload = run_stack_study(Path(args.cache_dir))
+    json_path = Path(args.json_out)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    chart = plot_stack_report(payload, args.chart_out)
+    print(f"Wrote {json_path}")
+    print(f"Wrote {chart}")
+    _print_stack(payload)
+    return 0
+
+
+def cmd_signal(args: argparse.Namespace) -> int:
+    from kronos_analysis.stack.study import live_signal
+
+    payload = live_signal(args.symbol, args.timeframe, Path(args.cache_dir), device=args.device)
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    if args.json_out:
+        path = Path(args.json_out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    print(text)
+    return 0
+
+
+def _print_stack(payload: dict) -> None:
+    print("Test skill vs flat. Positive means closer than a flat close.")
+    for item in payload["series"]:
+        cells = [
+            ("timestral", item["references"]["timestral-28m"]["test"]["scores"]["horizon_mae_skill"]),
+            ("mean", item["references"]["simple_mean"]["test"]["scores"]["horizon_mae_skill"]),
+            ("price", item["stacks"]["price"]["test"]["scores"]["horizon_mae_skill"]),
+            ("news", item["stacks"]["news"]["test"]["scores"]["horizon_mae_skill"]),
+        ]
+        rendered = " ".join(f"{name}={value:+.3f}" if value is not None else f"{name}=n/a" for name, value in cells)
+        print(f"  {item['symbol']} {item['timeframe']}: {rendered}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -542,6 +595,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_backtest(args)
         if args.command == "compare":
             return cmd_compare(args)
+        if args.command == "stack":
+            return cmd_stack(args)
+        if args.command == "signal":
+            return cmd_signal(args)
     except (ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
